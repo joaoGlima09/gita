@@ -1,6 +1,6 @@
 # gita
 
-[![CI](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml/badge.svg)](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml)
+[![CI](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml/badge.svg)](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/git-manager-accounts)](https://www.npmjs.com/package/git-manager-accounts)
 
 [English](README.md) · **Português**
 
@@ -12,7 +12,7 @@ gita switch trabalho
 
 Em vez de deslogar e logar de novo, o `gita` mantém coerentes as quatro coisas que formam "a conta atual": o **autor do commit** (`user.name` / `user.email`), a **credencial HTTPS** usada pelo `git push`, a **chave SSH** e a conta ativa do **`gh`**. Quando algo não bate, ele falha com uma mensagem clara, em vez de usar outra conta em silêncio.
 
-> **Status:** versão 0.4.0, com as quatro fases do [SPEC.md](SPEC.md) prontas: contas HTTPS e SSH, agentes de IA, diagnóstico, releases e autocompletar. O CI roda todos os testes no Ubuntu e no macOS com o Bash 3.2 do sistema. O pacote npm ainda não foi publicado.
+> **Status:** versão 0.4.0, com as quatro fases do [SPEC.md](SPEC.md) prontas: contas HTTPS e SSH, agentes de IA, diagnóstico, releases e autocompletar. O CI roda todos os testes no Ubuntu e no macOS com o Bash 3.2 do sistema. Disponível por `curl` e pelo [npm](https://www.npmjs.com/package/git-manager-accounts).
 
 ## Sumário
 
@@ -114,7 +114,7 @@ curl -fsSL https://raw.githubusercontent.com/joaoGlima09/gita/main/install.sh | 
 - O script só executa depois de baixado por inteiro e nunca faz perguntas.
 - Se `~/.local/bin` não estiver no `PATH`, ele mostra a linha a adicionar.
 
-### npm (quando for publicado)
+### npm
 
 ```bash
 npm install -g git-manager-accounts
@@ -347,7 +347,7 @@ TUTORIAL.md             primeiro uso no Ubuntu
 1. Atualize o `GITA_VERSION` no `bin/gita` e o `version` no `package.json` (um teste confere se batem).
 2. Faça o commit, crie a tag e dê push: `git tag v0.5.0 && git push origin v0.5.0`.
 3. O workflow de release roda os testes, monta os arquivos com `scripts/dist.sh` e publica a release no GitHub com o `SHA256SUMS`. O instalador por `curl` passa a usá-la na hora.
-4. npm: `npm publish` a partir de um clone limpo da tag (precisa de conta no npm com 2FA).
+4. npm: `npm publish` a partir de um clone limpo da tag, com `--otp=CÓDIGO` do app do 2FA. Se a conta usa publicação em etapas, aprove a versão no npmjs.com depois.
 
 ### Contribuindo
 
@@ -359,7 +359,7 @@ Leia o [SPEC.md](SPEC.md) antes: ele tem as decisões de arquitetura e os cenár
 - [x] **Fase 2:** agentes: `gita exec`, `--json`, `gita help agents`
 - [x] **Fase 3:** SSH e diagnóstico: chave SSH por conta, `doctor`, `remove`, `uninstall`
 - [x] **Fase 4:** distribuição: releases no GitHub com `SHA256SUMS`, autocompletar, CI em Ubuntu e macOS
-- [ ] Publicar o pacote npm
+- [x] Pacote npm: [`git-manager-accounts`](https://www.npmjs.com/package/git-manager-accounts)
 - [ ] Depois: regra por pasta (`includeIf`), `gita clone CONTA URL`, hook `pre-push`, Homebrew e `.deb`
 
 ## Licença

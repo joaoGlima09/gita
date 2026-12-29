@@ -2,7 +2,7 @@
 
 Os exemplos usam as contas `pessoal` e `trabalho`. Troque logins e e-mails pelos seus.
 
-> Todos os passos abaixo funcionam como estão escritos. Só a instalação pelo npm depende da publicação do pacote; até lá, use o `curl`.
+> Todos os passos abaixo funcionam como estão escritos.
 
 ## 1. Instalar o Git e o GitHub CLI
 
@@ -38,7 +38,7 @@ gh auth status
 curl -fsSL https://raw.githubusercontent.com/joaoGlima09/gita/main/install.sh | bash
 ```
 
-Quando o pacote estiver publicado, também dará para instalar pelo npm:
+Se você já usa Node, também dá para instalar pelo npm:
 
 ```bash
 npm install -g git-manager-accounts
