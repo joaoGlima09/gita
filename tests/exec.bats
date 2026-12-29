@@ -225,6 +225,7 @@ setup() { common_setup; }
 }
 
 @test "nenhum comando espera entrada sem terminal" {
+  command -v timeout >/dev/null 2>&1 || skip "sem o comando timeout"
   fake_gh_login github.com joao-pessoal 111
   run timeout 10 "$GITA" add pessoal < /dev/null
   [ "$status" -eq 2 ]
