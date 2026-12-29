@@ -1,0 +1,965 @@
+#!/usr/bin/env bash
+# gita (Git Manager Accounts): alterna entre contas do GitHub já logadas no gh.
+# Compatível com Bash 3.2. Veja SPEC.md.
+
+set -u
+set -o pipefail
+
+GITA_VERSION="0.1.0"
+
+E_UNEXPECTED=1
+E_USAGE=2
+E_NOACCOUNT=3
+E_NOCRED=4
+E_NOREPO=5
+E_DIVERGE=6
+E_NOWRITE=7
+
+NAME_RE='^[A-Za-z0-9][A-Za-z0-9._-]{0,38}$'
+HOST_RE='^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?$'
+LOGIN_RE='^[A-Za-z0-9]([A-Za-z0-9-]{0,38})$'
+
+CFG="${XDG_CONFIG_HOME:-$HOME/.config}/git-manager-accounts"
+MAIN="$CFG/main.gitconfig"
+ACCDIR="$CFG/accounts"
+GITA_BIN="$CFG/bin/gita"
+USER_GITCONFIG="$HOME/.gitconfig"
+
+# ---------------------------------------------------------------- saída
+
+if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then
+  C_OK=$'\033[32m' C_WARN=$'\033[33m' C_ERR=$'\033[31m' C_OFF=$'\033[0m'
+else
+  C_OK='' C_WARN='' C_ERR='' C_OFF=''
+fi
+
+say()  { printf '%s\n' "$*"; }
+ok()   { printf '%s✓%s %s\n' "$C_OK" "$C_OFF" "$*" >&2; }
+warn() { printf '%s⚠%s %s\n' "$C_WARN" "$C_OFF" "$*" >&2; }
+note() { printf '  %s\n' "$*" >&2; }
+err()  { printf '%sgita: erro:%s %s\n' "$C_ERR" "$C_OFF" "$*" >&2; }
+die()  { local code=$1; shift; err "$*"; exit "$code"; }
+
+# Caminho com ~ no lugar do HOME, só para exibição.
+pretty_path() {
+  case "$1" in
+    "$HOME") printf '~' ;;
+    "$HOME"/*) printf '%s/%s' '~' "${1#"$HOME"/}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Aspas simples para shell.
+shq() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+is_tty() { [ -t 0 ] && [ -t 2 ]; }
+
+valid_name() { [[ "$1" =~ $NAME_RE ]]; }
+valid_host() { [[ "$1" =~ $HOST_RE ]]; }
+
+# ---------------------------------------------------------------- versões
+
+# version_ge "2.43.0" "2.31" -> 0 se a primeira >= segunda
+version_ge() {
+  local a=$1 b=$2 ai bi
+  local IFS=.
+  # shellcheck disable=SC2206
+  local A=($a) B=($b)
+  local i
+  for i in 0 1 2; do
+    ai=${A[$i]:-0}; bi=${B[$i]:-0}
+    ai=${ai%%[!0-9]*}; bi=${bi%%[!0-9]*}
+    ai=${ai:-0}; bi=${bi:-0}
+    if [ "$ai" -gt "$bi" ]; then return 0; fi
+    if [ "$ai" -lt "$bi" ]; then return 1; fi
+  done
+  return 0
+}
+
+git_version() { git --version 2>/dev/null | awk '{print $3}'; }
+gh_version()  { gh --version 2>/dev/null | awk 'NR==1{print $3}'; }
+
+check_git() {
+  command -v git >/dev/null 2>&1 || die $E_NOCRED "git não encontrado. Instale: sudo apt install git"
+  local v; v=$(git_version)
+  version_ge "$v" "2.31" || die $E_NOCRED "git $v é antigo; o gita precisa do 2.31 ou mais novo."
+}
+
+check_gh() {
+  command -v gh >/dev/null 2>&1 || die $E_NOCRED "gh (GitHub CLI) não encontrado. Instale: sudo apt install gh"
+  local v; v=$(gh_version)
+  version_ge "$v" "2.40" || die $E_NOCRED "gh $v é antigo; o gita precisa do 2.40 ou mais novo. Veja https://github.com/cli/cli/blob/trunk/docs/install_linux.md"
+}
+
+# ---------------------------------------------------------------- gh
+
+gh_hosts_file() { printf '%s/hosts.yml' "${GH_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/gh}"; }
+
+# Logins logados no gh para HOST (lê o hosts.yml, sem rede).
+gh_users() {
+  local f; f=$(gh_hosts_file)
+  [ -r "$f" ] || return 0
+  awk -v h="$1" '
+    /^[^ \t#]/ { cur=$0; sub(/:[ \t]*$/, "", cur); inusers=0; next }
+    cur==h && /^    users:/ { inusers=1; next }
+    cur==h && inusers && /^        [^ ]/ { n=$0; sub(/^ +/, "", n); sub(/:.*$/, "", n); print n; next }
+    cur==h && /^    [^ ]/ { inusers=0 }
+  ' "$f"
+}
+
+# Login ativo no gh para HOST.
+gh_active() {
+  local f; f=$(gh_hosts_file)
+  [ -r "$f" ] || return 0
+  awk -v h="$1" '
+    /^[^ \t#]/ { cur=$0; sub(/:[ \t]*$/, "", cur); next }
+    cur==h && /^    user:/ { v=$0; sub(/^    user:[ \t]*/, "", v); print v; exit }
+  ' "$f"
+}
+
+gh_has_user() {
+  local host=$1 login=$2 u
+  while IFS= read -r u; do
+    [ "$u" = "$login" ] && return 0
+  done <<EOF
+$(gh_users "$host")
+EOF
+  return 1
+}
+
+# Imprime o token da conta em stdout. Nunca registra o token.
+gh_token() {
+  local host=$1 login=$2
+  case $- in *x*) set +x; local restore_x=1 ;; *) local restore_x=0 ;; esac
+  (
+    unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+    gh auth token --hostname "$host" --user "$login" 2>/dev/null
+  )
+  local rc=$?
+  [ "$restore_x" = 1 ] && set -x
+  return $rc
+}
+
+# ---------------------------------------------------------------- contas
+
+acc_file() { printf '%s/%s.gitconfig' "$ACCDIR" "$1"; }
+acc_exists() { valid_name "$1" && [ -f "$(acc_file "$1")" ]; }
+acc_get() { git config --file "$(acc_file "$1")" --get "$2" 2>/dev/null; }
+
+acc_list() {
+  local f n
+  [ -d "$ACCDIR" ] || return 0
+  for f in "$ACCDIR"/*.gitconfig; do
+    [ -f "$f" ] || continue
+    n=${f##*/}; n=${n%.gitconfig}
+    valid_name "$n" && printf '%s\n' "$n"
+  done
+}
+
+acc_count() { acc_list | grep -c . ; }
+
+# Conta global atual, lida do include no main.gitconfig.
+global_account() {
+  local p n
+  [ -f "$MAIN" ] || return 1
+  p=$(git config --file "$MAIN" --get include.path 2>/dev/null) || return 1
+  n=${p#accounts/}; n=${n%.gitconfig}
+  [ "accounts/$n.gitconfig" = "$p" ] && valid_name "$n" || return 1
+  printf '%s' "$n"
+}
+
+die_unknown_account() {
+  local name=$1 list
+  list=$(acc_list | tr '\n' ' ')
+  if [ -n "$list" ]; then
+    die $E_NOACCOUNT "conta '$name' não existe. Disponíveis: ${list% }. Para cadastrar: gita add $name --login LOGIN --name NOME --email EMAIL"
+  else
+    die $E_NOACCOUNT "conta '$name' não existe e nenhuma conta foi cadastrada. Para cadastrar: gita add $name --login LOGIN --name NOME --email EMAIL"
+  fi
+}
+
+# Resolve a conta ativa. Define ACC_NAME, ACC_SCOPE, ACC_ORIGIN.
+# Retorno: 0 ok; 1 sem conta; 2 nome inválido; 3 conta inexistente.
+resolve_account() {
+  ACC_NAME='' ACC_SCOPE='' ACC_ORIGIN=''
+  if [ -n "${GITA_ACCOUNT:-}" ]; then
+    ACC_NAME=$GITA_ACCOUNT ACC_SCOPE=env ACC_ORIGIN="variável GITA_ACCOUNT"
+  else
+    local scope origin value
+    {
+      IFS= read -r -d '' scope &&
+      IFS= read -r -d '' origin &&
+      IFS= read -r -d '' value
+    } < <(git config --show-scope --show-origin -z --get gita.account 2>/dev/null) || return 1
+    ACC_NAME=$value ACC_SCOPE=$scope ACC_ORIGIN=$origin
+    case "$ACC_ORIGIN" in file:*) ACC_ORIGIN=${ACC_ORIGIN#file:} ;; esac
+    if [ "$ACC_SCOPE" = command ]; then ACC_ORIGIN="variáveis GIT_CONFIG_*"; fi
+  fi
+  valid_name "$ACC_NAME" || return 2
+  [ -f "$(acc_file "$ACC_NAME")" ] || return 3
+  return 0
+}
+
+# ---------------------------------------------------------------- arquivos
+
+ensure_dirs() {
+  local d
+  for d in "$CFG" "$ACCDIR" "$CFG/backup" "$CFG/bin"; do
+    if [ ! -d "$d" ]; then
+      mkdir -p "$d" || die $E_NOWRITE "não foi possível criar $(pretty_path "$d")"
+    fi
+  done
+  chmod 700 "$CFG" 2>/dev/null || true
+}
+
+self_path() {
+  local p=${BASH_SOURCE[0]:-$0}
+  case "$p" in
+    */*) ;;
+    *) p=$(command -v "$p" 2>/dev/null) || return 1 ;;
+  esac
+  printf '%s' "$p"
+}
+
+# Atualiza a cópia fixa usada pelo git (D9) se ela difere do executável em uso.
+update_fixed_copy() {
+  local self tmp
+  self=$(self_path) || return 0
+  [ -f "$self" ] || return 0
+  if [ -f "$GITA_BIN" ] && cmp -s "$self" "$GITA_BIN"; then return 0; fi
+  ensure_dirs
+  tmp="$GITA_BIN.tmp.$$"
+  if ! { cp "$self" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$GITA_BIN"; }; then
+    rm -f "$tmp"; die $E_NOWRITE "não foi possível gravar $(pretty_path "$GITA_BIN")"
+  fi
+}
+
+# Hosts distintos entre as contas.
+acc_hosts() {
+  local n h seen=''
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    h=$(acc_get "$n" gita.host); h=${h:-github.com}
+    valid_host "$h" || continue
+    case "$seen" in *"|$h|"*) continue ;; esac
+    seen="$seen|$h|"
+    printf '%s\n' "$h"
+  done <<EOF
+$(acc_list)
+EOF
+}
+
+# Gera o main.gitconfig. Argumento: conta global (pode ser vazio).
+write_main() {
+  local global=$1 tmp h helper
+  ensure_dirs
+  tmp="$MAIN.tmp.$$"
+  rm -f "$tmp"
+  : > "$tmp" || die $E_NOWRITE "não foi possível gravar em $(pretty_path "$CFG")"
+  helper="!$(shq "$GITA_BIN") __credential"
+  while IFS= read -r h; do
+    [ -n "$h" ] || continue
+    if ! { git config --file "$tmp" --add "credential.https://$h.helper" "" &&
+           git config --file "$tmp" --add "credential.https://$h.helper" "$helper"; }; then
+      rm -f "$tmp"; die $E_NOWRITE "falha ao gerar $(pretty_path "$MAIN")"
+    fi
+  done <<EOF
+$(acc_hosts)
+EOF
+  if [ -n "$global" ]; then
+    git config --file "$tmp" include.path "accounts/$global.gitconfig" || {
+      rm -f "$tmp"; die $E_NOWRITE "falha ao gerar $(pretty_path "$MAIN")"
+    }
+  fi
+  mv -f "$tmp" "$MAIN" || { rm -f "$tmp"; die $E_NOWRITE "não foi possível gravar $(pretty_path "$MAIN")"; }
+}
+
+include_present() {
+  local p
+  [ -f "$USER_GITCONFIG" ] || return 1
+  while IFS= read -r p; do
+    [ "$p" = "$MAIN" ] && return 0
+  done <<EOF
+$(git config --file "$USER_GITCONFIG" --get-all include.path 2>/dev/null)
+EOF
+  return 1
+}
+
+is_setup() { [ -f "$MAIN" ] && include_present; }
+
+# ---------------------------------------------------------------- setup
+
+cmd_setup() {
+  [ $# -eq 0 ] || die $E_USAGE "uso: gita setup"
+  do_setup
+}
+
+do_setup() {
+  check_git
+  check_gh
+  ensure_dirs
+  update_fixed_copy
+
+  local g=''
+  g=$(global_account) || g=''
+  write_main "$g"
+
+  if include_present; then
+    ok "gita já estava configurado ($(pretty_path "$MAIN"))"
+  else
+    local stamp tmp
+    if [ -f "$USER_GITCONFIG" ]; then
+      [ -w "$USER_GITCONFIG" ] || die $E_NOWRITE "sem permissão para alterar $(pretty_path "$USER_GITCONFIG")"
+      stamp=$(date +%Y%m%d-%H%M%S)
+      cp -p "$USER_GITCONFIG" "$CFG/backup/gitconfig.$stamp" ||
+        die $E_NOWRITE "não foi possível fazer o backup de $(pretty_path "$USER_GITCONFIG")"
+      note "backup: $(pretty_path "$CFG/backup/gitconfig.$stamp")"
+    fi
+    # O include precisa ficar no fim do arquivo, para vencer o que vem antes.
+    # O trecho é gerado pelo git config (escapa o caminho) e só então anexado.
+    tmp="$CFG/include.tmp.$$"
+    rm -f "$tmp"
+    git config --file "$tmp" include.path "$MAIN" || { rm -f "$tmp"; die $E_UNEXPECTED "falha ao gerar o include"; }
+    if [ -s "$USER_GITCONFIG" ] && [ -n "$(tail -c 1 "$USER_GITCONFIG")" ]; then
+      printf '\n' >> "$USER_GITCONFIG"
+    fi
+    cat "$tmp" >> "$USER_GITCONFIG" || { rm -f "$tmp"; die $E_NOWRITE "não foi possível alterar $(pretty_path "$USER_GITCONFIG")"; }
+    rm -f "$tmp"
+    ok "gita configurado: $(pretty_path "$USER_GITCONFIG") agora inclui $(pretty_path "$MAIN")"
+  fi
+
+  local ssh_cmd
+  ssh_cmd=$(git config --global --get core.sshCommand 2>/dev/null) || ssh_cmd=''
+  if [ -n "$ssh_cmd" ]; then
+    warn "já existe core.sshCommand global ($ssh_cmd). O gita não o altera nesta versão."
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- add
+
+prompt() {
+  # prompt "Pergunta" "padrão" -> resposta em REPLY_VALUE
+  local q=$1 def=${2:-} ans
+  if [ -n "$def" ]; then
+    printf '%s [%s]: ' "$q" "$def" >&2
+  else
+    printf '%s: ' "$q" >&2
+  fi
+  IFS= read -r ans || ans=''
+  REPLY_VALUE=${ans:-$def}
+}
+
+noreply_email() {
+  local host=$1 login=$2 tok id
+  tok=$(gh_token "$host" "$login") || return 1
+  [ -n "$tok" ] || return 1
+  id=$(GH_TOKEN="$tok" GH_ENTERPRISE_TOKEN="$tok" gh api --hostname "$host" user --jq .id 2>/dev/null) || return 1
+  case "$id" in ''|*[!0-9]*) return 1 ;; esac
+  if [ "$host" = github.com ]; then
+    printf '%s+%s@users.noreply.github.com' "$id" "$login"
+  else
+    printf '%s+%s@users.noreply.%s' "$id" "$login" "$host"
+  fi
+}
+
+cmd_add() {
+  local name='' login='' email='' uname='' host='' sigkey=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --login) [ $# -ge 2 ] || die $E_USAGE "--login precisa de um valor"; login=$2; shift 2 ;;
+      --login=*) login=${1#*=}; shift ;;
+      --email) [ $# -ge 2 ] || die $E_USAGE "--email precisa de um valor"; email=$2; shift 2 ;;
+      --email=*) email=${1#*=}; shift ;;
+      --name) [ $# -ge 2 ] || die $E_USAGE "--name precisa de um valor"; uname=$2; shift 2 ;;
+      --name=*) uname=${1#*=}; shift ;;
+      --host) [ $# -ge 2 ] || die $E_USAGE "--host precisa de um valor"; host=$2; shift 2 ;;
+      --host=*) host=${1#*=}; shift ;;
+      --signing-key) [ $# -ge 2 ] || die $E_USAGE "--signing-key precisa de um valor"; sigkey=$2; shift 2 ;;
+      --signing-key=*) sigkey=${1#*=}; shift ;;
+      -h|--help) usage_add; return 0 ;;
+      -*) die $E_USAGE "opção desconhecida: $1" ;;
+      *) [ -z "$name" ] || die $E_USAGE "uso: gita add NOME [--login L] [--email E] [--name N] [--host H]"; name=$1; shift ;;
+    esac
+  done
+  [ -n "$name" ] || die $E_USAGE "uso: gita add NOME --login LOGIN --name NOME --email EMAIL"
+  valid_name "$name" || die $E_USAGE "nome de conta inválido: '$name'. Use letras, números, '.', '_' ou '-' (até 39 caracteres)."
+  host=${host:-github.com}
+  valid_host "$host" || die $E_USAGE "host inválido: '$host'"
+
+  check_git
+  check_gh
+
+  local interactive=0
+  is_tty && interactive=1
+
+  if [ -z "$login" ]; then
+    local users; users=$(gh_users "$host" | tr '\n' ' ')
+    if [ "$interactive" = 1 ]; then
+      [ -n "$users" ] && note "contas logadas no gh em $host: ${users% }"
+      prompt "Login no GitHub" ""
+      login=$REPLY_VALUE
+    else
+      if [ -n "$users" ]; then
+        die $E_USAGE "falta --login. Contas logadas no gh em $host: ${users% }. Ex.: gita add $name --login LOGIN"
+      fi
+      die $E_USAGE "falta --login. Ex.: gita add $name --login LOGIN"
+    fi
+  fi
+  [[ "$login" =~ $LOGIN_RE ]] || die $E_USAGE "login inválido: '$login'"
+
+  local tok
+  tok=$(gh_token "$host" "$login") || tok=''
+  if [ -z "$tok" ]; then
+    die $E_NOCRED "a conta $login não está logada no gh em $host. Rode: gh auth login --hostname $host --git-protocol https --web"
+  fi
+  tok=''
+
+  if [ -z "$uname" ]; then
+    if [ "$interactive" = 1 ]; then
+      prompt "Nome do autor dos commits" ""
+      uname=$REPLY_VALUE
+    else
+      die $E_USAGE "falta --name (nome do autor dos commits). Ex.: gita add $name --name \"Seu Nome\""
+    fi
+  fi
+  [ -n "$uname" ] || die $E_USAGE "o nome do autor não pode ficar vazio (--name)"
+
+  if [ -z "$email" ]; then
+    local sug; sug=$(noreply_email "$host" "$login") || sug=''
+    if [ "$interactive" = 1 ]; then
+      prompt "E-mail dos commits (precisa estar cadastrado na conta)" "$sug"
+      email=$REPLY_VALUE
+    elif [ -n "$sug" ]; then
+      die $E_USAGE "falta --email. Sugestão (e-mail privado do GitHub): gita add $name --login $login --email $sug"
+    else
+      die $E_USAGE "falta --email. Ex.: gita add $name --email voce@exemplo.com"
+    fi
+  fi
+  case "$email" in *@*) ;; *) die $E_USAGE "e-mail inválido: '$email'" ;; esac
+
+  is_setup || do_setup
+  update_fixed_copy
+
+  local existed=0 f tmp
+  f=$(acc_file "$name")
+  [ -f "$f" ] && existed=1
+  tmp="$f.tmp.$$"
+  rm -f "$tmp"
+  {
+    git config --file "$tmp" gita.account "$name" &&
+    git config --file "$tmp" gita.login "$login" &&
+    git config --file "$tmp" gita.host "$host" &&
+    git config --file "$tmp" user.name "$uname" &&
+    git config --file "$tmp" user.email "$email"
+  } || { rm -f "$tmp"; die $E_NOWRITE "não foi possível gravar $(pretty_path "$f")"; }
+  if [ -n "$sigkey" ]; then
+    local fmt=openpgp
+    case "$sigkey" in ssh-*|*.pub|/*|~*|key::*) fmt=ssh ;; esac
+    {
+      git config --file "$tmp" user.signingkey "$sigkey" &&
+      git config --file "$tmp" gpg.format "$fmt" &&
+      git config --file "$tmp" commit.gpgsign true
+    } || { rm -f "$tmp"; die $E_NOWRITE "não foi possível gravar $(pretty_path "$f")"; }
+  fi
+  mv -f "$tmp" "$f" || { rm -f "$tmp"; die $E_NOWRITE "não foi possível gravar $(pretty_path "$f")"; }
+
+  local g; g=$(global_account) || g=''
+  if [ "$existed" = 1 ]; then
+    ok "conta $name atualizada ($login, $email)"
+  else
+    ok "conta $name cadastrada ($login, $email)"
+  fi
+  if [ -z "$g" ]; then
+    write_main "$name"
+    gh_switch_quiet "$host" "$login"
+    ok "$name agora é a conta global"
+  else
+    write_main "$g"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- switch
+
+gh_switch_quiet() {
+  local host=$1 login=$2
+  command -v gh >/dev/null 2>&1 || return 0
+  gh_has_user "$host" "$login" || return 0
+  [ "$(gh_active "$host")" = "$login" ] && return 0
+  if ! gh auth switch --hostname "$host" --user "$login" >/dev/null 2>&1; then
+    warn "não foi possível trocar a conta ativa do gh. Rode: gh auth switch --hostname $host --user $login"
+  fi
+}
+
+in_repo() { git rev-parse --git-dir >/dev/null 2>&1; }
+
+local_config_file() {
+  local d; d=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  printf '%s/config' "$d"
+}
+
+writable_file() {
+  local f=$1 d=${1%/*}
+  [ -w "$f" ] && [ -w "$d" ]
+}
+
+# Lista variáveis de ambiente que mudam o autor ou a conta por fora.
+env_overrides() {
+  # Explícito, sem expansão indireta, para não depender da versão do Bash.
+  [ -n "${GIT_AUTHOR_NAME+x}" ] && printf '%s\n' GIT_AUTHOR_NAME
+  [ -n "${GIT_AUTHOR_EMAIL+x}" ] && printf '%s\n' GIT_AUTHOR_EMAIL
+  [ -n "${GIT_COMMITTER_NAME+x}" ] && printf '%s\n' GIT_COMMITTER_NAME
+  [ -n "${GIT_COMMITTER_EMAIL+x}" ] && printf '%s\n' GIT_COMMITTER_EMAIL
+  return 0
+}
+
+# Primeira linha: valor; segunda: origem. Para KEY no contexto atual.
+effective_with_origin() {
+  local origin value
+  {
+    IFS= read -r -d '' origin && IFS= read -r -d '' value
+  } < <(git config --show-origin -z --get "$1" 2>/dev/null) || return 1
+  case "$origin" in file:*) origin=${origin#file:} ;; command*) origin="variáveis GIT_CONFIG_*" ;; esac
+  printf '%s\n%s\n' "$value" "$origin"
+}
+
+global_effective_with_origin() {
+  local origin value
+  {
+    IFS= read -r -d '' origin && IFS= read -r -d '' value
+  } < <(git config --global --includes --show-origin -z --get "$1" 2>/dev/null) || return 1
+  case "$origin" in file:*) origin=${origin#file:} ;; esac
+  printf '%s\n%s\n' "$value" "$origin"
+}
+
+warn_ssh_remotes() {
+  local host=$1 url r warned=0
+  in_repo || return 0
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    url=$(git config --get "remote.$r.url" 2>/dev/null) || continue
+    case "$url" in
+      git@"$host":*|ssh://*"$host"*)
+        if [ "$warned" = 0 ]; then
+          local path=${url#*"$host"}; path=${path#:}; path=${path#/}
+          warn "o remote $r usa SSH ($url). Esta versão do gita só controla HTTPS."
+          note "Para usar HTTPS:  git remote set-url $r https://$host/$path"
+          warned=1
+        fi ;;
+    esac
+  done <<EOF
+$(git remote 2>/dev/null)
+EOF
+}
+
+describe() {
+  local n=$1
+  printf '%s (%s, %s)' "$n" "$(acc_get "$n" gita.login)" "$(acc_get "$n" user.email)"
+}
+
+clear_local_keys() {
+  local had_sig
+  had_sig=$(git config --local --get gita.signing 2>/dev/null) || had_sig=''
+  local k
+  for k in gita.account user.name user.email gita.signing; do
+    git config --local --unset-all "$k" 2>/dev/null
+  done
+  if [ "$had_sig" = true ]; then
+    for k in user.signingkey gpg.format commit.gpgsign; do
+      git config --local --unset-all "$k" 2>/dev/null
+    done
+  fi
+  # Remove seções que ficaram vazias.
+  for k in gita user gpg commit; do
+    if ! git config --local --get-regexp "^$k\\." >/dev/null 2>&1; then
+      git config --local --remove-section "$k" 2>/dev/null
+    fi
+  done
+  return 0
+}
+
+cmd_switch() {
+  local name='' scope='' clear=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --global) [ "$scope" = local ] && die $E_USAGE "use --global ou --local, não os dois"; scope=global; shift ;;
+      --local)  [ "$scope" = global ] && die $E_USAGE "use --global ou --local, não os dois"; scope=local; shift ;;
+      --clear) clear=1; shift ;;
+      -h|--help) usage_switch; return 0 ;;
+      -*) die $E_USAGE "opção desconhecida: $1" ;;
+      *) [ -z "$name" ] || die $E_USAGE "uso: gita switch NOME [--global | --local]"; name=$1; shift ;;
+    esac
+  done
+
+  if [ "$clear" = 1 ]; then
+    [ "$scope" = local ] || die $E_USAGE "--clear só vale com --local: gita switch --local --clear"
+    [ -z "$name" ] || die $E_USAGE "--clear não recebe nome de conta: gita switch --local --clear"
+    switch_clear
+    return $?
+  fi
+
+  [ -n "$name" ] || die $E_USAGE "uso: gita switch NOME [--global | --local]"
+  valid_name "$name" || die $E_USAGE "nome de conta inválido: '$name'"
+  check_git
+  acc_exists "$name" || die_unknown_account "$name"
+
+  if [ "$scope" = local ]; then
+    switch_local "$name"
+  else
+    switch_global "$name"
+  fi
+}
+
+# Confere variáveis de ambiente e GITA_ACCOUNT. Imprime avisos; retorna 1 se houver.
+check_env_for() {
+  local name=$1 bad=0 v
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    err "a variável $v está definida e vence a configuração do git. Rode: unset $v"
+    bad=1
+  done <<EOF
+$(env_overrides)
+EOF
+  if [ -n "${GITA_ACCOUNT:-}" ] && [ "$GITA_ACCOUNT" != "$name" ]; then
+    err "a variável GITA_ACCOUNT=$GITA_ACCOUNT vence a configuração. Rode: unset GITA_ACCOUNT"
+    bad=1
+  fi
+  return $bad
+}
+
+switch_global() {
+  local name=$1
+  is_setup || do_setup
+  update_fixed_copy
+  writable_file "$MAIN" || die $E_NOWRITE "sem permissão para gravar $(pretty_path "$MAIN"). Para usar a conta em um só comando: gita exec $name -- git push"
+
+  write_main "$name"
+  local host login
+  host=$(acc_get "$name" gita.host); host=${host:-github.com}
+  login=$(acc_get "$name" gita.login)
+  gh_switch_quiet "$host" "$login"
+
+  # Relê a configuração global efetiva.
+  local want_email res val origin rc=0
+  want_email=$(acc_get "$name" user.email)
+  if res=$(global_effective_with_origin gita.account); then
+    val=${res%%$'\n'*}
+    if [ "$val" != "$name" ]; then
+      origin=${res#*$'\n'}; origin=${origin%$'\n'}
+      err "a conta global continua $val: $(pretty_path "$origin") está vencendo. Remova gita.account desse arquivo."
+      rc=$E_DIVERGE
+    fi
+  else
+    err "a conta global não foi aplicada: o include de $(pretty_path "$MAIN") não está em $(pretty_path "$USER_GITCONFIG"). Rode: gita setup"
+    rc=$E_DIVERGE
+  fi
+  if res=$(global_effective_with_origin user.email); then
+    val=${res%%$'\n'*}
+    if [ "$val" != "$want_email" ]; then
+      origin=${res#*$'\n'}; origin=${origin%$'\n'}
+      err "o e-mail global continua $val: $(pretty_path "$origin") está vencendo. Remova user.email desse arquivo ou mova o include do gita para o fim dele."
+      rc=$E_DIVERGE
+    fi
+  fi
+  [ "$rc" = 0 ] || exit "$rc"
+
+  ok "$(describe "$name") agora é a conta global"
+
+  check_env_for "$name" || rc=$E_DIVERGE
+
+  if in_repo; then
+    local lacc lemail
+    lacc=$(git config --local --get gita.account 2>/dev/null) || lacc=''
+    lemail=$(git config --local --get user.email 2>/dev/null) || lemail=''
+    if [ -n "$lacc" ] && [ "$lacc" != "$name" ]; then
+      warn "Este repositório está fixado em $lacc e continua usando essa conta."
+      note "Para mudar aqui:  gita switch $name --local"
+      note "Para desafixar:   gita switch --local --clear"
+      rc=$E_DIVERGE
+    elif [ -z "$lacc" ] && [ -n "$lemail" ] && [ "$lemail" != "$want_email" ]; then
+      warn "Este repositório tem user.email = $lemail gravado à mão e continua usando esse e-mail."
+      note "Para usar $name aqui:  gita switch $name --local"
+      rc=$E_DIVERGE
+    fi
+    warn_ssh_remotes "$host"
+  fi
+  return "$rc"
+}
+
+switch_local() {
+  local name=$1
+  in_repo || die $E_NOREPO "não está dentro de um repositório git. Entre na pasta do projeto ou use: gita switch $name"
+  is_setup || do_setup
+  update_fixed_copy
+
+  local cfgf; cfgf=$(local_config_file) || die $E_NOREPO "não foi possível achar o .git/config"
+  writable_file "$cfgf" || die $E_NOWRITE "sem permissão para gravar $(pretty_path "$cfgf"). Para usar a conta em um só comando: gita exec $name -- git commit ..."
+
+  local uname email sigkey fmt sign
+  uname=$(acc_get "$name" user.name)
+  email=$(acc_get "$name" user.email)
+  sigkey=$(acc_get "$name" user.signingkey) || sigkey=''
+  fmt=$(acc_get "$name" gpg.format) || fmt=''
+  sign=$(acc_get "$name" commit.gpgsign) || sign=''
+
+  clear_local_keys
+  {
+    git config --local gita.account "$name" &&
+    git config --local user.name "$uname" &&
+    git config --local user.email "$email"
+  } || die $E_NOWRITE "falha ao gravar em $(pretty_path "$cfgf"). Para usar a conta em um só comando: gita exec $name -- git commit ..."
+  if [ -n "$sigkey" ]; then
+    git config --local user.signingkey "$sigkey"
+    [ -n "$fmt" ] && git config --local gpg.format "$fmt"
+    [ -n "$sign" ] && git config --local commit.gpgsign "$sign"
+    git config --local gita.signing true
+  fi
+
+  local rc=0 res val origin key want
+  for key in gita.account user.email user.name; do
+    case $key in gita.account) want=$name ;; user.email) want=$email ;; user.name) want=$uname ;; esac
+    if res=$(effective_with_origin "$key"); then
+      val=${res%%$'\n'*}
+      if [ "$val" != "$want" ]; then
+        origin=${res#*$'\n'}; origin=${origin%$'\n'}
+        err "$key continua '$val': $(pretty_path "$origin") está vencendo."
+        rc=$E_DIVERGE
+      fi
+    fi
+  done
+  [ "$rc" = 0 ] || exit "$rc"
+
+  local top; top=$(git rev-parse --show-toplevel 2>/dev/null) || top=$PWD
+  ok "$(describe "$name") fixada em $(pretty_path "$top")"
+  check_env_for "$name" || rc=$E_DIVERGE
+  local host; host=$(acc_get "$name" gita.host); host=${host:-github.com}
+  warn_ssh_remotes "$host"
+  return "$rc"
+}
+
+switch_clear() {
+  check_git
+  in_repo || die $E_NOREPO "não está dentro de um repositório git."
+  local cfgf; cfgf=$(local_config_file) || die $E_NOREPO "não foi possível achar o .git/config"
+  writable_file "$cfgf" || die $E_NOWRITE "sem permissão para gravar $(pretty_path "$cfgf")"
+  local lacc; lacc=$(git config --local --get gita.account 2>/dev/null) || lacc=''
+  clear_local_keys
+  local top; top=$(git rev-parse --show-toplevel 2>/dev/null) || top=$PWD
+  local g; g=$(global_account) || g=''
+  if [ -n "$lacc" ]; then
+    ok "$(pretty_path "$top") não está mais fixado em $lacc"
+  else
+    ok "$(pretty_path "$top") não estava fixado em nenhuma conta"
+  fi
+  if [ -n "$g" ]; then
+    note "agora segue a conta global: $g"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- list
+
+cmd_list() {
+  [ $# -eq 0 ] || die $E_USAGE "uso: gita list"
+  local active='' g n mark extra
+  if resolve_account; then active=$ACC_NAME; fi
+  g=$(global_account) || g=''
+  local any=0
+  while IFS= read -r n; do
+    [ -n "$n" ] || continue
+    any=1
+    mark=' '; [ "$n" = "$active" ] && mark='*'
+    extra=''; [ "$n" = "$g" ] && extra='  (global)'
+    printf '%s %-16s %-20s %s%s\n' "$mark" "$n" "$(acc_get "$n" gita.login)" "$(acc_get "$n" user.email)" "$extra"
+  done <<EOF
+$(acc_list)
+EOF
+  if [ "$any" = 0 ]; then
+    warn "nenhuma conta cadastrada. Para cadastrar: gita add NOME --login LOGIN --name NOME --email EMAIL"
+  fi
+  return 0
+}
+
+# ---------------------------------------------------------------- status
+
+cmd_status() {
+  [ $# -eq 0 ] || die $E_USAGE "uso: gita status"
+  check_git
+  local rc
+  resolve_account; rc=$?
+  case $rc in
+    1) die $E_NOACCOUNT "nenhuma conta ativa. Rode: gita switch NOME (ou gita add NOME, se ainda não cadastrou)" ;;
+    2) die $E_NOACCOUNT "nome de conta inválido em $(pretty_path "$ACC_ORIGIN"): '$ACC_NAME'. Rode: gita switch NOME --local" ;;
+    3) die_unknown_account "$ACC_NAME" ;;
+  esac
+
+  local name=$ACC_NAME login host want_name want_email
+  login=$(acc_get "$name" gita.login)
+  host=$(acc_get "$name" gita.host); host=${host:-github.com}
+  want_name=$(acc_get "$name" user.name)
+  want_email=$(acc_get "$name" user.email)
+
+  local res eff_email='' eff_name='' email_origin='' name_origin=''
+  if res=$(effective_with_origin user.email); then
+    eff_email=${res%%$'\n'*}; email_origin=${res#*$'\n'}; email_origin=${email_origin%$'\n'}
+  fi
+  if res=$(effective_with_origin user.name); then
+    eff_name=${res%%$'\n'*}; name_origin=${res#*$'\n'}; name_origin=${name_origin%$'\n'}
+  fi
+
+  local scope=$ACC_SCOPE
+  case $scope in command) scope='exec' ;; esac
+  local ghact; ghact=$(gh_active "$host")
+
+  local problems='' v
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    problems="$problems$v está definida (${!v}) e vence user.* do git. Rode: unset $v"$'\n'
+  done <<EOF
+$(env_overrides)
+EOF
+  if [ "$eff_email" != "$want_email" ]; then
+    problems="${problems}user.email efetivo é '$eff_email' ($(pretty_path "$email_origin")), mas a conta $name usa '$want_email'. Rode: gita switch $name --local"$'\n'
+  fi
+  if [ "$eff_name" != "$want_name" ]; then
+    problems="${problems}user.name efetivo é '$eff_name' ($(pretty_path "$name_origin")), mas a conta $name usa '$want_name'. Rode: gita switch $name --local"$'\n'
+  fi
+  if [ "$scope" = global ] && [ -n "$ghact" ] && [ "$ghact" != "$login" ]; then
+    problems="${problems}a conta ativa do gh é $ghact, não $login. Rode: gita switch $name"$'\n'
+  fi
+  if ! gh_has_user "$host" "$login"; then
+    problems="${problems}a conta $login não aparece logada no gh em $host. Rode: gh auth login --hostname $host --git-protocol https --web"$'\n'
+  fi
+
+  say "conta:   $name ($login @ $host)"
+  say "escopo:  $scope  ($(pretty_path "$ACC_ORIGIN"))"
+  say "autor:   $eff_name <$eff_email>"
+  say "gh:      ${ghact:-nenhuma conta ativa em $host}"
+
+  if [ -n "$problems" ]; then
+    while IFS= read -r v; do
+      [ -n "$v" ] && warn "$v"
+    done <<EOF
+$problems
+EOF
+    return $E_DIVERGE
+  fi
+  ok "tudo coerente"
+  return 0
+}
+
+# ---------------------------------------------------------------- credential
+
+cmd_credential() {
+  local op=${1:-}
+  local line protocol='' host=''
+  while IFS= read -r line; do
+    [ -n "$line" ] || break
+    case "$line" in
+      protocol=*) protocol=${line#protocol=} ;;
+      host=*) host=${line#host=} ;;
+    esac
+  done
+  case "$op" in
+    store|erase) return 0 ;;
+    get) ;;
+    *) return 0 ;;
+  esac
+
+  local rc
+  resolve_account; rc=$?
+  case $rc in
+    0) ;;
+    1) cred_quit "gita: nenhuma conta ativa para $host. Rode: gita switch NOME"; return 0 ;;
+    2) cred_quit "gita: nome de conta inválido em $ACC_ORIGIN: '$ACC_NAME'. Rode: gita switch NOME --local"; return 0 ;;
+    *) cred_quit "gita: a conta '$ACC_NAME' não está cadastrada. Rode: gita list"; return 0 ;;
+  esac
+  local name=$ACC_NAME ahost login
+  ahost=$(acc_get "$name" gita.host); ahost=${ahost:-github.com}
+  login=$(acc_get "$name" gita.login)
+
+  if [ "$protocol" != https ]; then
+    cred_quit "gita: protocolo $protocol não suportado (só https)."; return 0
+  fi
+  if [ "$host" != "$ahost" ]; then
+    cred_quit "gita: a conta $name é de $ahost, não de $host. Rode: gita switch CONTA_DE_$host --local"; return 0
+  fi
+  if ! command -v gh >/dev/null 2>&1; then
+    cred_quit "gita: gh não encontrado no PATH; sem ele não há token para $login."; return 0
+  fi
+  local tok
+  case $- in *x*) set +x ;; esac
+  tok=$(gh_token "$host" "$login") || tok=''
+  if [ -z "$tok" ]; then
+    cred_quit "gita: sem token para $login em $host. Rode: gh auth login --hostname $host --git-protocol https --web"; return 0
+  fi
+  printf 'protocol=https\nhost=%s\nusername=%s\npassword=%s\n' "$host" "$login" "$tok"
+  tok=''
+  return 0
+}
+
+cred_quit() {
+  printf '%s\n' "$1" >&2
+  printf 'quit=1\n'
+}
+
+# ---------------------------------------------------------------- ajuda
+
+usage() {
+  cat <<'EOF'
+gita: alterna entre contas do GitHub já logadas no gh.
+
+Uso:
+  gita add NOME --login LOGIN --name "Nome" --email EMAIL [--host H] [--signing-key K]
+  gita switch NOME              troca a conta da máquina toda
+  gita switch NOME --local      fixa a conta só no repositório atual
+  gita switch --local --clear   desafixa o repositório atual
+  gita status                   mostra a conta e o e-mail em uso
+  gita list                     lista as contas cadastradas
+  gita setup                    prepara a configuração do git (idempotente)
+  gita --version
+
+Mais: https://github.com/joaoGlima09/gita
+EOF
+}
+
+usage_add() {
+  cat <<'EOF'
+Uso: gita add NOME [--login L] [--email E] [--name N] [--host H] [--signing-key K]
+
+Cadastra uma conta já logada no gh (gh auth login). A primeira vira a global.
+EOF
+}
+
+usage_switch() {
+  cat <<'EOF'
+Uso: gita switch NOME [--global | --local]
+     gita switch --local --clear
+
+Sem flag ou com --global, troca a conta da máquina toda.
+Com --local, fixa a conta só no repositório atual.
+EOF
+}
+
+# ---------------------------------------------------------------- main
+
+main() {
+  local cmd=${1:-}
+  [ $# -gt 0 ] && shift
+  case "$cmd" in
+    setup) cmd_setup "$@" ;;
+    add) cmd_add "$@" ;;
+    switch) cmd_switch "$@" ;;
+    status) cmd_status "$@" ;;
+    list|ls) cmd_list "$@" ;;
+    __credential) cmd_credential "$@" ;;
+    -v|--version|version) say "gita $GITA_VERSION" ;;
+    ''|-h|--help|help) usage ;;
+    *) err "comando desconhecido: $cmd"; usage >&2; exit $E_USAGE ;;
+  esac
+}
+
+main "$@"

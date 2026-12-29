@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# gh falso para os testes. Estado em $GH_CONFIG_DIR:
+#   hosts.yml              mesmo formato do gh >= 2.40
+#   tokens/HOST/LOGIN      token falso de cada conta
+#   ids/HOST/LOGIN         id numérico (para gh api user)
+#   calls.log              uma linha por chamada
+set -u
+d=${GH_CONFIG_DIR:?GH_CONFIG_DIR não definido}
+printf '%s\n' "$*" >> "$d/calls.log"
+
+host=github.com user=''
+parse() {
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --hostname|-h) host=$2; shift 2 ;;
+      --user|-u) user=$2; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+}
+
+active() { awk -v h="$1" '/^[^ ]/{c=$0;sub(/:$/,"",c)} c==h && /^    user:/{sub(/^    user: */,"");print;exit}' "$d/hosts.yml" 2>/dev/null; }
+
+case "${1:-} ${2:-}" in
+  "--version "*) echo "gh version ${FAKE_GH_VERSION:-2.89.0} (2026-01-01)" ;;
+  "auth token")
+    shift 2; parse "$@"
+    [ -n "$user" ] || user=$(active "$host")
+    f="$d/tokens/$host/$user"
+    if [ -n "$user" ] && [ -f "$f" ]; then cat "$f"; else
+      echo "no oauth token found for $host account $user" >&2; exit 1; fi ;;
+  "auth switch")
+    shift 2; parse "$@"
+    [ -f "$d/tokens/$host/$user" ] || { echo "not logged in to $host account $user" >&2; exit 1; }
+    awk -v h="$host" -v u="$user" '
+      /^[^ ]/{c=$0;sub(/:$/,"",c)}
+      c==h && /^    user:/{print "    user: " u; next}
+      {print}' "$d/hosts.yml" > "$d/hosts.yml.tmp" && mv "$d/hosts.yml.tmp" "$d/hosts.yml"
+    echo "✓ Switched active account for $host to $user" >&2 ;;
+  "api "*)
+    shift; parse "$@"
+    # identifica a conta pelo GH_TOKEN
+    for f in "$d"/tokens/"$host"/*; do
+      if [ "$(cat "$f")" = "${GH_TOKEN:-}" ]; then
+        cat "$d/ids/$host/${f##*/}"; exit 0
+      fi
+    done
+    echo "HTTP 401: Bad credentials" >&2; exit 1 ;;
+  *) echo "gh falso: comando não suportado: $*" >&2; exit 1 ;;
+esac
