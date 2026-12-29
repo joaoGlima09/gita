@@ -1,0 +1,61 @@
+#compdef gita
+# Autocompletar do gita para zsh.
+# Instalação: copie para uma pasta do $fpath (ex.: ~/.local/share/zsh/site-functions)
+# e garanta no ~/.zshrc, antes do compinit:  fpath=(~/.local/share/zsh/site-functions $fpath)
+
+_gita_accounts() {
+  local d="${XDG_CONFIG_HOME:-$HOME/.config}/git-manager-accounts/accounts"
+  local -a accs
+  accs=("$d"/*.gitconfig(N:t:r))
+  _describe -t accounts 'conta' accs
+}
+
+_gita() {
+  local -a cmds
+  cmds=(
+    'add:cadastra ou atualiza uma conta'
+    'switch:troca a conta (global ou do repositório)'
+    'exec:usa a conta em um só comando'
+    'status:mostra a conta e o e-mail em uso'
+    'list:lista as contas cadastradas'
+    'doctor:diagnóstico completo, com rede'
+    'remove:apaga o cadastro de uma conta'
+    'setup:prepara a configuração do git'
+    'uninstall:tira o gita da configuração do git'
+    'help:ajuda'
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe -t commands 'comando' cmds
+    return
+  fi
+
+  case "$words[2]" in
+    switch)
+      _arguments '--global[troca a máquina toda]' '--local[fixa no repositório atual]' \
+        '--clear[desafixa o repositório]' '*:conta:_gita_accounts' ;;
+    exec)
+      local i
+      for (( i = 3; i < CURRENT; i++ )); do
+        if [[ "$words[i]" == "--" ]]; then
+          shift $i words
+          (( CURRENT -= i ))
+          _normal
+          return
+        fi
+      done
+      _arguments '--with-token[define GH_TOKEN para qualquer comando]' '*:conta:_gita_accounts' ;;
+    add)
+      _arguments '--login[login no GitHub]:login:' '--email[e-mail dos commits]:e-mail:' \
+        '--name[nome do autor]:nome:' '--host[host do GitHub]:host:' \
+        '--ssh-key[chave SSH privada]:chave:_files' '--signing-key[chave de assinatura]:chave:' \
+        '1:nome da conta:' ;;
+    status|list) _arguments '--json[saída em JSON]' ;;
+    doctor) _arguments '1:conta:_gita_accounts' ;;
+    remove) _arguments '--yes[não pede confirmação]' '1:conta:_gita_accounts' ;;
+    uninstall) _arguments '--yes[não pede confirmação]' ;;
+    help) _values 'tópico' agents add switch exec ;;
+  esac
+}
+
+_gita "$@"
