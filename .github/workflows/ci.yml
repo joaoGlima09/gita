@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  shellcheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --version
+      - run: shellcheck bin/gita install.sh scripts/dist.sh tests/helpers/bin/gh tests/helpers/bin/ssh
+      - run: shellcheck -s bash tests/helpers/common.bash completions/gita.bash
+
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar bats
+        run: npm install -g bats@1.11.0
+
+      - name: Instalar zsh e fish (Ubuntu)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zsh fish
+
+      # O gita precisa funcionar com o Bash 3.2 do macOS (SPEC.md, D1).
+      # Este passo põe o /bin/bash do sistema na frente do PATH, para que
+      # "#!/usr/bin/env bash" use ele, e não um bash mais novo do Homebrew.
+      - name: Usar o /bin/bash do sistema (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bash-sistema"
+          ln -s /bin/bash "$RUNNER_TEMP/bash-sistema/bash"
+          echo "$RUNNER_TEMP/bash-sistema" >> "$GITHUB_PATH"
+
+      - name: Versões
+        run: |
+          command -v bash
+          bash --version | head -n 1
+          git --version
+
+      - name: Testes
+        run: bats tests/

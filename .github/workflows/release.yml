@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Conferir a versão
+        run: |
+          v=$(bin/gita --version); v=${v#gita }
+          if [ "v$v" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::a tag $GITHUB_REF_NAME não bate com a versão $v do bin/gita"
+            exit 1
+          fi
+          if ! grep -q "\"version\": \"$v\"" package.json; then
+            echo "::error::o package.json não está na versão $v"
+            exit 1
+          fi
+
+      - name: Testes
+        run: npm install -g bats@1.11.0 && bats tests/
+
+      - name: Montar os arquivos
+        run: scripts/dist.sh dist && cat dist/SHA256SUMS
+
+      - name: Criar a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --generate-notes
