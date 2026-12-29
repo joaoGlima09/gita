@@ -10,7 +10,7 @@ gita switch trabalho
 
 Em vez de deslogar e logar de novo, o `gita` mantém coerentes as quatro coisas que formam "a conta atual": o **autor do commit** (`user.name` / `user.email`), a **credencial HTTPS** usada pelo `git push`, a **chave SSH** e a conta ativa do **`gh`**. Quando algo não bate, ele falha com uma mensagem clara, em vez de usar outra conta em silêncio.
 
-> **Status:** versão 0.1.0 (fase 1 do [SPEC.md](SPEC.md)). Contas HTTPS funcionam: `setup`, `add`, `list`, `switch` e `status`. O `exec` para agentes de IA, as contas SSH e o `doctor` vêm em seguida. Testado no Ubuntu com git 2.43 e `gh` 2.45.
+> **Status:** versão 0.2.0 (fases 1 e 2 do [SPEC.md](SPEC.md)). Contas HTTPS e agentes de IA funcionam: `setup`, `add`, `list`, `switch`, `status`, `exec`, `--json` e `help agents`. As contas SSH e o `doctor` vêm em seguida. Testado no Ubuntu com git 2.43 e `gh` 2.45.
 
 ## Sumário
 
@@ -130,6 +130,7 @@ O pacote só distribui o script em Bash: sem dependências e sem `postinstall`. 
 | Desafixar | `gita switch --local --clear` |
 | Ver a conta em uso | `gita status` |
 | Listar as contas | `gita list` |
+| Usar uma conta em um só comando | `gita exec trabalho -- git push` |
 | Cadastrar ou atualizar uma conta | `gita add NOME --login L --name N --email E` |
 
 ### `gita add NOME`
@@ -167,13 +168,53 @@ gh:      joao-pessoal
 ✓ tudo coerente
 ```
 
-Não acessa a rede. Sai com 0 quando tudo bate e com 6 quando encontra divergência, mostrando o comando que corrige cada uma.
+Não acessa a rede. Sai com 0 quando tudo bate e com 6 quando encontra divergência, mostrando o comando que corrige cada uma. `gita status --json` e `gita list --json` imprimem uma linha de JSON no stdout:
+
+```json
+{"schema":1,"account":"trabalho","login":"joao-empresa","host":"github.com","scope":"local","origin":".git/config","name":"João Pedro","email":"joao@empresa.com","gh":"joao-empresa","ok":true,"problems":[]}
+```
+
+### `gita exec NOME -- COMANDO`
+
+```
+gita exec NOME [--with-token] -- COMANDO [ARGS...]
+```
+
+Roda um único comando com a conta, **sem gravar nada em disco**:
+
+```bash
+gita exec trabalho -- git commit -m "fix: corrige login"
+gita exec trabalho -- git push
+gita exec trabalho -- gh pr create --fill
+```
+
+- Define o autor, o credential helper e o `gita.account` via `GIT_CONFIG_COUNT`, que vence todos os arquivos de configuração, inclusive um `credential.helper` local e um `.git/config` somente leitura. Um `GIT_CONFIG_COUNT` existente é preservado.
+- Remove `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `GH_TOKEN` e `GITHUB_TOKEN` do ambiente.
+- Define o `GH_TOKEN` **somente** quando o comando é `gh` ou com `--with-token`, para o token não vazar para qualquer script.
+- Termina com `exec`: argumentos, stdin, stdout e código de saída são preservados. Se o próprio `gita` falhar antes de rodar o comando, sai com 125.
 
 ## Uso com agentes de IA
 
 O `gita` foi pensado para ser chamado por agentes: nenhum comando espera entrada quando o stdin não é terminal, dados vão para o stdout e avisos para o stderr, e todo erro termina com o comando que resolve.
 
-Na fase 2: `gita exec CONTA -- git push` (usa uma conta em um único comando, sem gravar nada, o que funciona dentro de sandboxes que bloqueiam o `.git/config`), saída `--json` e `gita help agents`, um bloco para colar no seu `AGENTS.md` ou `CLAUDE.md`.
+Rode `gita help agents` e cole o resultado no `AGENTS.md` ou `CLAUDE.md` do projeto:
+
+```markdown
+## Contas do GitHub
+Esta máquina tem mais de uma conta, gerenciadas pelo `gita`.
+- Antes do primeiro commit, rode `gita status --json` e confira `account` e `email`.
+- Se eu pedir uma conta específica, use `gita exec CONTA -- git commit ...` e o mesmo para `git push` e `gh`.
+- Não rode `git config user.*` nem `gh auth switch`.
+- `gita switch CONTA` muda a máquina toda: só rode se eu pedir para trocar de conta. Para fixar um repositório, use `gita switch CONTA --local`.
+- Se o `gita` falhar, pare e me avise. Não tente outra conta.
+```
+
+Depois é só pedir: *"faça o commit com a conta trabalho"*. O agente roda `gita exec trabalho -- git commit -m "..."`, que usa a conta só naquele comando, sem trocar a sua.
+
+**Sandboxes:**
+
+- **Claude Code** com o sandbox ligado: a escrita no `.git/config` pode falhar e o `~/.ssh` fica oculto. Prefira `gita exec` com remotes HTTPS. Se o `gh auth token` não alcançar o keyring dentro do sandbox, rode o push fora dele.
+- **Codex** no modo padrão `workspace-write`: o `.git` é somente leitura e a rede fica desligada. Commit e push precisam sair do sandbox com qualquer ferramenta; o `gita` não contorna isso.
 
 ## Arquivos
 
@@ -201,13 +242,14 @@ Todos são arquivos comuns de configuração do git. Nenhum token é gravado em 
 | 5 | Fora de um repositório |
 | 6 | Configuração divergente |
 | 7 | Sem permissão de escrita |
+| 125 | O `gita exec` falhou antes de rodar o comando (nos demais casos, devolve o código do comando) |
 
 ## Limitações
 
 - Por enquanto, só remotes HTTPS. Com remote SSH, o `switch` avisa e mostra o `git remote set-url` para passar a HTTPS.
 - Só GitHub e GitHub Enterprise Server (sem GitLab ou Bitbucket).
 - Não reescreve o autor de commits antigos. Para o último commit, ainda sem push: `git commit --amend --reset-author --no-edit`.
-- O git descarta `GIT_CONFIG_COUNT` ao entrar em submódulos (relevante para o `exec`, fase 2).
+- O git descarta `GIT_CONFIG_COUNT` ao entrar em submódulos. Para commitar em um com `exec`, rode o `gita exec` dentro dele.
 
 ## Se algo der errado
 
@@ -241,6 +283,7 @@ bin/gita                executável único (compatível com Bash 3.2)
 install.sh              instalador usado pelo curl
 package.json            pacote npm (só distribuição)
 tests/*.bats            testes
+AGENTS.md               instruções para agentes de IA que trabalham neste repositório
 tests/helpers/          gh falso e setup comum
 SPEC.md                 especificação e fases
 TUTORIAL.md             primeiro uso no Ubuntu
@@ -248,12 +291,12 @@ TUTORIAL.md             primeiro uso no Ubuntu
 
 ### Contribuindo
 
-Leia o [SPEC.md](SPEC.md) antes: ele tem as decisões de arquitetura e os cenários que cada fase precisa passar. Mantenha o `bin/gita` em arquivo único e compatível com Bash 3.2 (sem arrays associativos, `mapfile` ou `${x,,}`), e rode `shellcheck` e `bats` antes de abrir um PR.
+Leia o [SPEC.md](SPEC.md) antes: ele tem as decisões de arquitetura e os cenários que cada fase precisa passar. Os commits seguem o [Conventional Commits](https://www.conventionalcommits.org/pt-br/). Mantenha o `bin/gita` em arquivo único e compatível com Bash 3.2 (sem arrays associativos, `mapfile` ou `${x,,}`), e rode `shellcheck` e `bats` antes de abrir um PR.
 
 ## Roadmap
 
 - [x] **Fase 1:** contas HTTPS: `setup`, `add`, `list`, `switch` (global e por repositório), `status`, credential helper, `install.sh`
-- [ ] **Fase 2:** agentes: `gita exec`, `--json`, `gita help agents`
+- [x] **Fase 2:** agentes: `gita exec`, `--json`, `gita help agents`
 - [ ] **Fase 3:** SSH e diagnóstico: chave SSH por conta, `doctor`, `remove`, `uninstall`
 - [ ] **Fase 4:** distribuição: releases no GitHub com `SHA256SUMS`, pacote npm, autocompletar, CI em Ubuntu e macOS
 - [ ] Depois: regra por pasta (`includeIf`), `gita clone CONTA URL`, hook `pre-push`, Homebrew e `.deb`

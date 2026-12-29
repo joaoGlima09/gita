@@ -10,7 +10,7 @@ gita switch work
 
 Instead of logging out and back in, `gita` keeps the four things that make up "the current account" in sync: the **commit author** (`user.name` / `user.email`), the **HTTPS credential** used by `git push`, the **SSH key** and the active **`gh`** account. When something doesn't match, it fails with a clear message instead of silently using another account.
 
-> **Status:** version 0.1.0 (phase 1 of [SPEC.md](SPEC.md)). HTTPS accounts work: `setup`, `add`, `list`, `switch` and `status`. `exec` for AI agents, SSH accounts and `doctor` come next. Tested on Ubuntu with git 2.43 and `gh` 2.45.
+> **Status:** version 0.2.0 (phases 1 and 2 of [SPEC.md](SPEC.md)). HTTPS accounts and AI agents work: `setup`, `add`, `list`, `switch`, `status`, `exec`, `--json` and `help agents`. SSH accounts and `doctor` come next. Tested on Ubuntu with git 2.43 and `gh` 2.45.
 
 ## Contents
 
@@ -130,6 +130,7 @@ The package only ships the Bash script: no dependencies and no `postinstall`. Th
 | Unpin | `gita switch --local --clear` |
 | See the account in use | `gita status` |
 | List the accounts | `gita list` |
+| Use an account for one command only | `gita exec work -- git push` |
 | Register or update an account | `gita add NAME --login L --name N --email E` |
 
 ### `gita add NAME`
@@ -167,7 +168,30 @@ gh:      joao-personal
 ✓ tudo coerente
 ```
 
-Doesn't use the network. Exits with 0 when everything matches and 6 when it finds a mismatch, with the command that fixes each one.
+Doesn't use the network. Exits with 0 when everything matches and 6 when it finds a mismatch, with the command that fixes each one. `gita status --json` and `gita list --json` print one line of JSON to stdout:
+
+```json
+{"schema":1,"account":"work","login":"joao-company","host":"github.com","scope":"local","origin":".git/config","name":"João Pedro","email":"joao@company.com","gh":"joao-company","ok":true,"problems":[]}
+```
+
+### `gita exec NAME -- COMMAND`
+
+```
+gita exec NAME [--with-token] -- COMMAND [ARGS...]
+```
+
+Runs a single command with the account, **without writing anything to disk**:
+
+```bash
+gita exec work -- git commit -m "fix: login"
+gita exec work -- git push
+gita exec work -- gh pr create --fill
+```
+
+- Sets the author, the credential helper and `gita.account` through `GIT_CONFIG_COUNT`, which wins over every config file, including a local `credential.helper` and a read-only `.git/config`. An existing `GIT_CONFIG_COUNT` is kept.
+- Removes `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `GH_TOKEN` and `GITHUB_TOKEN` from the environment.
+- Sets `GH_TOKEN` **only** when the command is `gh` or with `--with-token`, so the token doesn't leak to any script.
+- Ends with `exec`: arguments, stdin, stdout and exit code are preserved. If `gita` itself fails before running the command, it exits with 125.
 
 > The tool's messages are in Portuguese for now.
 
@@ -175,7 +199,24 @@ Doesn't use the network. Exits with 0 when everything matches and 6 when it find
 
 `gita` was designed to be called by agents: no command waits for input when stdin is not a terminal, data goes to stdout and warnings to stderr, and every error ends with the command that fixes it.
 
-Coming in phase 2: `gita exec ACCOUNT -- git push` (uses an account for one command, without writing anything, which works inside sandboxes that block `.git/config`), `--json` output and `gita help agents`, a block to paste into your `AGENTS.md` or `CLAUDE.md`.
+Run `gita help agents` and paste the output into your project's `AGENTS.md` or `CLAUDE.md`:
+
+```markdown
+## Contas do GitHub
+Esta máquina tem mais de uma conta, gerenciadas pelo `gita`.
+- Antes do primeiro commit, rode `gita status --json` e confira `account` e `email`.
+- Se eu pedir uma conta específica, use `gita exec CONTA -- git commit ...` e o mesmo para `git push` e `gh`.
+- Não rode `git config user.*` nem `gh auth switch`.
+- `gita switch CONTA` muda a máquina toda: só rode se eu pedir para trocar de conta. Para fixar um repositório, use `gita switch CONTA --local`.
+- Se o `gita` falhar, pare e me avise. Não tente outra conta.
+```
+
+Then just ask: *"commit with the work account"*. The agent runs `gita exec work -- git commit -m "..."`, which uses the account for that command only, without switching yours.
+
+**Sandboxes:**
+
+- **Claude Code** with the sandbox on: writing to `.git/config` may fail and `~/.ssh` is hidden. Prefer `gita exec` with HTTPS remotes. If `gh auth token` can't reach the keyring inside the sandbox, run the push outside it.
+- **Codex** in the default `workspace-write` mode: `.git` is read-only and the network is off. Commits and pushes have to leave the sandbox with any tool; `gita` doesn't work around that.
 
 ## Files
 
@@ -203,13 +244,14 @@ All files are plain git config files. No tokens are written anywhere.
 | 5 | Not inside a repository |
 | 6 | Diverging configuration |
 | 7 | No write permission |
+| 125 | `gita exec` failed before running the command (otherwise it returns the command's code) |
 
 ## Limitations
 
 - Only HTTPS remotes for now. With an SSH remote, `switch` warns and shows the `git remote set-url` to switch to HTTPS.
 - GitHub and GitHub Enterprise Server only (no GitLab or Bitbucket).
 - Doesn't rewrite the author of existing commits. For the last commit not yet pushed: `git commit --amend --reset-author --no-edit`.
-- git drops `GIT_CONFIG_COUNT` when entering submodules (relevant for `exec`, phase 2).
+- git drops `GIT_CONFIG_COUNT` when entering submodules. To commit in one with `exec`, run `gita exec` inside it.
 
 ## Troubleshooting
 
@@ -243,6 +285,7 @@ bin/gita                single executable (Bash 3.2 compatible)
 install.sh              installer used by curl
 package.json            npm package (distribution only)
 tests/*.bats            tests
+AGENTS.md               instructions for AI agents working on this repository
 tests/helpers/          fake gh and shared setup
 SPEC.md                 specification and phases
 TUTORIAL.md             first use on Ubuntu (Portuguese)
@@ -250,12 +293,12 @@ TUTORIAL.md             first use on Ubuntu (Portuguese)
 
 ### Contributing
 
-Read [SPEC.md](SPEC.md) first: it holds the design decisions and the scenarios each phase must pass. Keep `bin/gita` a single file compatible with Bash 3.2 (no associative arrays, `mapfile` or `${x,,}`), and run `shellcheck` and `bats` before opening a PR.
+Read [SPEC.md](SPEC.md) first: it holds the design decisions and the scenarios each phase must pass. Commits follow [Conventional Commits](https://www.conventionalcommits.org/). Keep `bin/gita` a single file compatible with Bash 3.2 (no associative arrays, `mapfile` or `${x,,}`), and run `shellcheck` and `bats` before opening a PR.
 
 ## Roadmap
 
 - [x] **Phase 1:** HTTPS accounts: `setup`, `add`, `list`, `switch` (global and per repository), `status`, credential helper, `install.sh`
-- [ ] **Phase 2:** agents: `gita exec`, `--json`, `gita help agents`
+- [x] **Phase 2:** agents: `gita exec`, `--json`, `gita help agents`
 - [ ] **Phase 3:** SSH and diagnostics: SSH keys per account, `doctor`, `remove`, `uninstall`
 - [ ] **Phase 4:** distribution: GitHub releases with `SHA256SUMS`, npm package, shell completions, CI on Ubuntu and macOS
 - [ ] Later: per-folder rules (`includeIf`), `gita clone ACCOUNT URL`, `pre-push` hook, Homebrew and `.deb`

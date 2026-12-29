@@ -2,7 +2,7 @@
 
 Os exemplos usam as contas `pessoal` e `trabalho`. Troque logins e e-mails pelos seus.
 
-> O `gita` ainda está em desenvolvimento. Os passos 1 e 2 já funcionam hoje; os demais dependem da Fase 1 do `SPEC.md`, e o passo 7, da Fase 2. A instalação por `curl` ou npm só funciona depois de publicar a primeira versão (Fase 4). Até lá, rode `./install.sh` dentro da pasta do projeto.
+> O `gita` ainda está em desenvolvimento, mas todos os passos abaixo já funcionam. Só a instalação por `curl` ou npm depende da primeira versão publicada (Fase 4). Até lá, clone o repositório e rode `./install.sh` dentro da pasta do projeto.
 
 ## 1. Instalar o Git e o GitHub CLI
 
