@@ -1,6 +1,6 @@
 {
   "name": "git-manager-accounts",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Troque de conta do GitHub com um comando, sem commitar ou dar push com a conta errada.",
   "bin": {
     "gita": "bin/gita"

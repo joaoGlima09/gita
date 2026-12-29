@@ -40,9 +40,14 @@ case "${1:-} ${2:-}" in
   "api "*)
     shift; parse "$@"
     # identifica a conta pelo GH_TOKEN
+    tok=${GH_TOKEN:-${GH_ENTERPRISE_TOKEN:-}}
     for f in "$d"/tokens/"$host"/*; do
-      if [ "$(cat "$f")" = "${GH_TOKEN:-}" ]; then
-        cat "$d/ids/$host/${f##*/}"; exit 0
+      if [ "$(cat "$f")" = "$tok" ]; then
+        case " $* " in
+          *" .login "*) echo "${f##*/}" ;;
+          *) cat "$d/ids/$host/${f##*/}" ;;
+        esac
+        exit 0
       fi
     done
     echo "HTTP 401: Bad credentials" >&2; exit 1 ;;

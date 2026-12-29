@@ -42,6 +42,13 @@ fake_gh_login() {
   mv "$f.tmp" "$f"
 }
 
+# ssh_key ARQUIVO LOGIN -> chave falsa que o ssh falso reconhece como LOGIN
+ssh_key() {
+  mkdir -p "$(dirname "$1")"
+  printf 'LOGIN=%s\n' "$2" > "$1"
+  chmod 600 "$1"
+}
+
 token_of() { cat "$GH_CONFIG_DIR/tokens/${2:-github.com}/$1"; }
 
 # Duas contas logadas e cadastradas: pessoal (global) e trabalho.

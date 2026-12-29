@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# ssh falso para os testes.
+#   - registra cada chamada em $HOME/ssh.log (um argumento entre [] por vez)
+#   - -G HOST: imprime "hostname github.com" para aliases github-*
+#   - -T: responde como o GitHub, com o login escrito na chave (linha LOGIN=...)
+set -u
+{ printf 'CALL'; printf ' [%s]' "$@"; printf '\n'; } >> "$HOME/ssh.log"
+if [ "${1:-}" = -G ]; then
+  case "${2:-}" in github-*) echo "hostname github.com" ;; *) echo "hostname ${2:-}" ;; esac
+  exit 0
+fi
+key='' prev='' t=0
+for a in "$@"; do
+  [ "$prev" = -i ] && key=$a
+  [ "$a" = -T ] && t=1
+  prev=$a
+done
+if [ "$t" = 1 ]; then
+  if [ -n "$key" ] && [ -r "$key" ]; then
+    login=$(sed -n 's/^LOGIN=//p' "$key" | head -n 1)
+    echo "Hi $login! You've successfully authenticated, but GitHub does not provide shell access." >&2
+    exit 1
+  fi
+  echo "git@github.com: Permission denied (publickey)." >&2
+  exit 255
+fi
+echo "ssh falso: sem servidor" >&2
+exit 128

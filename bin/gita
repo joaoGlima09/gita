@@ -5,7 +5,7 @@
 set -u
 set -o pipefail
 
-GITA_VERSION="0.2.0"
+GITA_VERSION="0.3.0"
 
 E_UNEXPECTED=1
 E_USAGE=2
@@ -268,6 +268,10 @@ write_main() {
   done <<EOF
 $(acc_hosts)
 EOF
+  if ! { git config --file "$tmp" core.sshCommand "$(shq "$GITA_BIN") __ssh" &&
+         git config --file "$tmp" ssh.variant ssh; }; then
+    rm -f "$tmp"; die $E_NOWRITE "falha ao gerar $(pretty_path "$MAIN")"
+  fi
   if [ -n "$global" ]; then
     git config --file "$tmp" include.path "accounts/$global.gitconfig" || {
       rm -f "$tmp"; die $E_NOWRITE "falha ao gerar $(pretty_path "$MAIN")"
@@ -333,7 +337,7 @@ do_setup() {
   local ssh_cmd
   ssh_cmd=$(git config --global --get core.sshCommand 2>/dev/null) || ssh_cmd=''
   if [ -n "$ssh_cmd" ]; then
-    warn "já existe core.sshCommand global ($ssh_cmd). O gita não o altera nesta versão."
+    warn "já existe core.sshCommand global ($ssh_cmd). O do gita vence; hosts que nenhuma conta usa passam pelo ssh padrão, sem esse comando."
   fi
   return 0
 }
@@ -366,7 +370,8 @@ noreply_email() {
 }
 
 cmd_add() {
-  local name='' login='' email='' uname='' host='' sigkey=''
+  local name='' login='' email='' uname='' host='' sigkey='' sshkey=''
+  local sshkey_set=0 sigkey_set=0
   while [ $# -gt 0 ]; do
     case "$1" in
       --login) [ $# -ge 2 ] || die $E_USAGE "--login precisa de um valor"; login=$2; shift 2 ;;
@@ -377,8 +382,10 @@ cmd_add() {
       --name=*) uname=${1#*=}; shift ;;
       --host) [ $# -ge 2 ] || die $E_USAGE "--host precisa de um valor"; host=$2; shift 2 ;;
       --host=*) host=${1#*=}; shift ;;
-      --signing-key) [ $# -ge 2 ] || die $E_USAGE "--signing-key precisa de um valor"; sigkey=$2; shift 2 ;;
-      --signing-key=*) sigkey=${1#*=}; shift ;;
+      --signing-key) [ $# -ge 2 ] || die $E_USAGE "--signing-key precisa de um valor"; sigkey=$2; sigkey_set=1; shift 2 ;;
+      --signing-key=*) sigkey=${1#*=}; sigkey_set=1; shift ;;
+      --ssh-key) [ $# -ge 2 ] || die $E_USAGE "--ssh-key precisa de um valor"; sshkey=$2; sshkey_set=1; shift 2 ;;
+      --ssh-key=*) sshkey=${1#*=}; sshkey_set=1; shift ;;
       -h|--help) usage_add; return 0 ;;
       -*) die $E_USAGE "opção desconhecida: $1" ;;
       *) [ -z "$name" ] || die $E_USAGE "uso: gita add NOME [--login L] [--email E] [--name N] [--host H]"; name=$1; shift ;;
@@ -386,6 +393,16 @@ cmd_add() {
   done
   [ -n "$name" ] || die $E_USAGE "uso: gita add NOME --login LOGIN --name NOME --email EMAIL"
   valid_name "$name" || die $E_USAGE "nome de conta inválido: '$name'. Use letras, números, '.', '_' ou '-' (até 39 caracteres)."
+
+  # Conta já cadastrada: o que não foi informado mantém o valor atual.
+  if acc_exists "$name"; then
+    [ -n "$login" ] || login=$(acc_get "$name" gita.login)
+    [ -n "$uname" ] || uname=$(acc_get "$name" user.name)
+    [ -n "$email" ] || email=$(acc_get "$name" user.email)
+    [ -n "$host" ] || host=$(acc_get "$name" gita.host)
+    [ "$sshkey_set" = 1 ] || sshkey=$(acc_get "$name" gita.sshKey)
+    [ "$sigkey_set" = 1 ] || sigkey=$(acc_get "$name" user.signingkey)
+  fi
   host=${host:-github.com}
   valid_host "$host" || die $E_USAGE "host inválido: '$host'"
 
@@ -440,6 +457,14 @@ cmd_add() {
   fi
   case "$email" in *@*) ;; *) die $E_USAGE "e-mail inválido: '$email'" ;; esac
 
+  if [ -n "$sshkey" ]; then
+    # shellcheck disable=SC2088  # o ~ literal é intencional: expandimos à mão
+    case "$sshkey" in "~/"*) sshkey="$HOME/${sshkey#"~/"}" ;; esac
+    case "$sshkey" in /*) ;; *) sshkey="$PWD/$sshkey" ;; esac
+    case "$sshkey" in *.pub) die $E_USAGE "--ssh-key recebe a chave privada, não a .pub: ${sshkey%.pub}" ;; esac
+    [ -f "$sshkey" ] || die $E_USAGE "chave SSH não encontrada: $sshkey. Para criar: ssh-keygen -t ed25519 -f $sshkey"
+  fi
+
   is_setup || do_setup
   update_fixed_copy
 
@@ -455,9 +480,16 @@ cmd_add() {
     git config --file "$tmp" user.name "$uname" &&
     git config --file "$tmp" user.email "$email"
   } || { rm -f "$tmp"; die $E_NOWRITE "não foi possível gravar $(pretty_path "$f")"; }
+  if [ -n "$sshkey" ]; then
+    git config --file "$tmp" gita.sshKey "$sshkey" || { rm -f "$tmp"; die $E_NOWRITE "não foi possível gravar $(pretty_path "$f")"; }
+  fi
   if [ -n "$sigkey" ]; then
-    local fmt=openpgp
-    case "$sigkey" in ssh-*|*.pub|/*|~*|key::*) fmt=ssh ;; esac
+    local fmt
+    fmt=$(acc_get "$name" gpg.format) || fmt=''
+    if [ "$sigkey_set" = 1 ] || [ -z "$fmt" ]; then
+      fmt=openpgp
+      case "$sigkey" in ssh-*|*.pub|/*|"~"*|key::*) fmt=ssh ;; esac
+    fi
     {
       git config --file "$tmp" user.signingkey "$sigkey" &&
       git config --file "$tmp" gpg.format "$fmt" &&
@@ -513,7 +545,16 @@ env_overrides() {
   [ -n "${GIT_AUTHOR_EMAIL+x}" ] && printf '%s\n' GIT_AUTHOR_EMAIL
   [ -n "${GIT_COMMITTER_NAME+x}" ] && printf '%s\n' GIT_COMMITTER_NAME
   [ -n "${GIT_COMMITTER_EMAIL+x}" ] && printf '%s\n' GIT_COMMITTER_EMAIL
+  [ -n "${GIT_SSH_COMMAND+x}" ] && printf '%s\n' GIT_SSH_COMMAND
+  [ -n "${GIT_SSH+x}" ] && printf '%s\n' GIT_SSH
   return 0
+}
+
+env_override_msg() {
+  case "$1" in
+    GIT_SSH|GIT_SSH_COMMAND) printf '%s está definida e vence o core.sshCommand do gita. Rode: unset %s' "$1" "$1" ;;
+    *) printf '%s está definida (%s) e vence user.* do git. Rode: unset %s' "$1" "${!1}" "$1" ;;
+  esac
 }
 
 # Primeira linha: valor; segunda: origem. Para KEY no contexto atual.
@@ -535,20 +576,22 @@ global_effective_with_origin() {
   printf '%s\n%s\n' "$value" "$origin"
 }
 
+# Avisa se um remote SSH do host da conta não vai funcionar (conta sem chave).
 warn_ssh_remotes() {
-  local host=$1 url r warned=0
+  local name=$1 host url r path
   in_repo || return 0
+  [ -z "$(acc_get "$name" gita.sshKey)" ] || return 0
+  host=$(acc_get "$name" gita.host); host=${host:-github.com}; host=${host%%:*}
   while IFS= read -r r; do
     [ -n "$r" ] || continue
     url=$(git config --get "remote.$r.url" 2>/dev/null) || continue
     case "$url" in
-      git@"$host":*|ssh://*"$host"*)
-        if [ "$warned" = 0 ]; then
-          local path=${url#*"$host"}; path=${path#:}; path=${path#/}
-          warn "o remote $r usa SSH ($url). Esta versão do gita só controla HTTPS."
-          note "Para usar HTTPS:  git remote set-url $r https://$host/$path"
-          warned=1
-        fi ;;
+      *@"$host":*|ssh://*"$host"[:/]*)
+        path=${url#*"$host"}; path=${path#:}; path=${path#/}; path=${path#[0-9]*/}
+        warn "o remote $r usa SSH ($url), mas a conta $name não tem chave SSH cadastrada."
+        note "Cadastre a chave:  gita add $name --ssh-key ~/.ssh/id_ed25519"
+        note "Ou use HTTPS:      git remote set-url $r https://$host/$path"
+        return 0 ;;
     esac
   done <<EOF
 $(git remote 2>/dev/null)
@@ -618,7 +661,7 @@ check_env_for() {
   local name=$1 bad=0 v
   while IFS= read -r v; do
     [ -n "$v" ] || continue
-    err "a variável $v está definida e vence a configuração do git. Rode: unset $v"
+    err "$(env_override_msg "$v")"
     bad=1
   done <<EOF
 $(env_overrides)
@@ -684,7 +727,7 @@ switch_global() {
       note "Para usar $name aqui:  gita switch $name --local"
       rc=$E_DIVERGE
     fi
-    warn_ssh_remotes "$host"
+    warn_ssh_remotes "$name"
   fi
   return "$rc"
 }
@@ -735,8 +778,7 @@ switch_local() {
   local top; top=$(git rev-parse --show-toplevel 2>/dev/null) || top=$PWD
   ok "$(describe "$name") fixada em $(pretty_path "$top")"
   check_env_for "$name" || rc=$E_DIVERGE
-  local host; host=$(acc_get "$name" gita.host); host=${host:-github.com}
-  warn_ssh_remotes "$host"
+  warn_ssh_remotes "$name"
   return "$rc"
 }
 
@@ -898,7 +940,7 @@ cmd_status() {
   local problems='' v
   while IFS= read -r v; do
     [ -n "$v" ] || continue
-    problems="$problems$v está definida (${!v}) e vence user.* do git. Rode: unset $v"$'\n'
+    problems="$problems$(env_override_msg "$v")"$'\n'
   done <<EOF
 $(env_overrides)
 EOF
@@ -1004,6 +1046,8 @@ cmd_exec() {
     # Não herdar a assinatura de outra conta fixada no repositório.
     _cfg commit.gpgsign false
   fi
+  _cfg core.sshCommand "$(shq "$helper") __ssh"
+  _cfg ssh.variant ssh
   _cfg "credential.https://$host.helper" ""
   _cfg "credential.https://$host.helper" "!$(shq "$helper") __credential"
   export GIT_CONFIG_COUNT=$n
@@ -1086,6 +1130,402 @@ cred_quit() {
   printf 'quit=1\n'
 }
 
+# ---------------------------------------------------------------- ssh
+
+# Chamado pelo git como core.sshCommand. Escolhe a chave da conta ativa.
+cmd_ssh() {
+  local host='' a skip=0 i=0 n=$#
+  local args=("$@")
+  while [ "$i" -lt "$n" ]; do
+    a=${args[$i]:-}
+    if [ "$skip" = 1 ]; then skip=0; i=$((i + 1)); continue; fi
+    case "$a" in
+      --) i=$((i + 1)); host=${args[$i]:-}; break ;;
+      -[BbcDEeFIiJLlmOoPpQRSWw]) skip=1 ;;
+      -*) ;;
+      *) host=$a; break ;;
+    esac
+    i=$((i + 1))
+  done
+  host=${host#*@}
+
+  # Host que nenhuma conta usa: ssh normal, sem mudar nada.
+  local managed=0 h
+  while IFS= read -r h; do
+    [ -n "$h" ] || continue
+    [ "${h%%:*}" = "$host" ] && managed=1
+  done <<EOF
+$(acc_hosts)
+EOF
+  [ "$managed" = 1 ] || exec ssh "$@"
+
+  local rc
+  resolve_account; rc=$?
+  case $rc in
+    0) ;;
+    1) die $E_NOACCOUNT "nenhuma conta ativa para $host. Rode: gita switch NOME" ;;
+    2) die $E_NOACCOUNT "nome de conta inválido em $ACC_ORIGIN: '$ACC_NAME'. Rode: gita switch NOME --local" ;;
+    *) die $E_NOACCOUNT "a conta '$ACC_NAME' não está cadastrada. Rode: gita list" ;;
+  esac
+  local name=$ACC_NAME ahost key
+  ahost=$(acc_get "$name" gita.host); ahost=${ahost:-github.com}
+  if [ "${ahost%%:*}" != "$host" ]; then
+    die $E_NOACCOUNT "a conta $name é de $ahost, não de $host. Rode: gita switch CONTA_DE_$host --local"
+  fi
+  key=$(acc_get "$name" gita.sshKey)
+  if [ -z "$key" ]; then
+    die $E_NOCRED "a conta $name não tem chave SSH. Cadastre: gita add $name --ssh-key ~/.ssh/id_ed25519 (ou use um remote HTTPS: git remote set-url origin https://$host/DONO/REPO.git)"
+  fi
+  [ -r "$key" ] || die $E_NOCRED "a chave SSH da conta $name não existe ou não pode ser lida: $key. Rode: gita add $name --ssh-key CAMINHO"
+  exec ssh -i "$key" -o IdentitiesOnly=yes "$@"
+}
+
+# ---------------------------------------------------------------- doctor
+
+DOC_FAIL=0
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+  D_OK=$'\033[32m' D_WARN=$'\033[33m' D_ERR=$'\033[31m' D_OFF=$'\033[0m'
+else
+  D_OK='' D_WARN='' D_ERR='' D_OFF=''
+fi
+doc_ok()   { printf '%s✓%s %s\n' "$D_OK" "$D_OFF" "$1"; }
+doc_info() { printf '  %s\n' "$1"; }
+doc_warn() { printf '%s⚠%s %s\n' "$D_WARN" "$D_OFF" "$1"; [ -z "${2:-}" ] || printf '    correção: %s\n' "$2"; }
+doc_bad()  { printf '%s✗%s %s\n' "$D_ERR" "$D_OFF" "$1"; [ -z "${2:-}" ] || printf '    correção: %s\n' "$2"; DOC_FAIL=1; }
+
+is_managed_host() {
+  local h
+  while IFS= read -r h; do
+    [ -n "$h" ] && [ "${h%%:*}" = "$1" ] && return 0
+  done <<EOF
+$(acc_hosts)
+EOF
+  return 1
+}
+
+# remote_parts URL -> "tipo host caminho" (tipo: ssh, https ou outro)
+remote_parts() {
+  local url=$1 rest host path
+  case "$url" in
+    https://*|http://*)
+      rest=${url#*://}; host=${rest%%/*}; host=${host#*@}; path=${rest#*/}
+      printf 'https %s %s\n' "${host%%:*}" "$path" ;;
+    ssh://*)
+      rest=${url#ssh://}; host=${rest%%/*}; host=${host#*@}; path=${rest#*/}
+      printf 'ssh %s %s\n' "${host%%:*}" "$path" ;;
+    *://*) printf 'outro - -\n' ;;
+    *:*)
+      host=${url%%:*}; host=${host#*@}; path=${url#*:}
+      case "$host" in */*) printf 'outro - -\n' ;; *) printf 'ssh %s %s\n' "$host" "$path" ;; esac ;;
+    *) printf 'outro - -\n' ;;
+  esac
+}
+
+cmd_doctor() {
+  local name=''
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -h|--help) say "Uso: gita doctor [NOME]"; return 0 ;;
+      -*) die $E_USAGE "opção desconhecida: $1" ;;
+      *) [ -z "$name" ] || die $E_USAGE "uso: gita doctor [NOME]"; name=$1; shift ;;
+    esac
+  done
+  if [ -n "$name" ]; then
+    valid_name "$name" || die $E_USAGE "nome de conta inválido: '$name'"
+    acc_exists "$name" || die_unknown_account "$name"
+  fi
+  DOC_FAIL=0
+  # O doctor lida com o token: nunca rodar com xtrace.
+  case $- in *x*) set +x ;; esac
+  local v
+
+  # Dependências
+  if command -v git >/dev/null 2>&1; then
+    v=$(git_version)
+    if version_ge "$v" "2.31"; then doc_ok "git $v"; else doc_bad "git $v é antigo (precisa do 2.31+)" "atualize o git"; fi
+  else
+    doc_bad "git não encontrado" "sudo apt install git"
+  fi
+  if command -v gh >/dev/null 2>&1; then
+    v=$(gh_version)
+    if version_ge "$v" "2.40"; then doc_ok "gh $v"; else doc_bad "gh $v é antigo (precisa do 2.40+)" "https://github.com/cli/cli/blob/trunk/docs/install_linux.md"; fi
+  else
+    doc_bad "gh não encontrado" "sudo apt install gh"
+  fi
+
+  # Instalação
+  if include_present; then
+    doc_ok "$(pretty_path "$USER_GITCONFIG") inclui $(pretty_path "$MAIN")"
+  else
+    doc_bad "$(pretty_path "$USER_GITCONFIG") não inclui $(pretty_path "$MAIN")" "gita setup"
+  fi
+  if [ -x "$GITA_BIN" ]; then
+    doc_ok "cópia fixa usada pelo git: $(pretty_path "$GITA_BIN")"
+    local self; self=$(self_path) || self=''
+    if [ -n "$self" ] && [ -f "$self" ] && ! cmp -s "$self" "$GITA_BIN"; then
+      doc_warn "a cópia fixa é de outra versão que a deste gita ($(pretty_path "$self"))" "gita setup"
+    fi
+  else
+    doc_bad "cópia fixa ausente: $(pretty_path "$GITA_BIN")" "gita setup"
+  fi
+  if [ -f "$MAIN" ]; then
+    local want_helper want_ssh h hv sv stale=0
+    want_helper="!$(shq "$GITA_BIN") __credential"
+    want_ssh="$(shq "$GITA_BIN") __ssh"
+    while IFS= read -r h; do
+      [ -n "$h" ] || continue
+      hv=$(git config --file "$MAIN" --get-all "credential.https://$h.helper" 2>/dev/null | tail -n 1)
+      [ "$hv" = "$want_helper" ] || stale=1
+    done <<EOF
+$(acc_hosts)
+EOF
+    sv=$(git config --file "$MAIN" --get core.sshCommand 2>/dev/null) || sv=''
+    [ "$sv" = "$want_ssh" ] || stale=1
+    if [ "$stale" = 0 ]; then
+      doc_ok "$(pretty_path "$MAIN") aponta para a cópia fixa"
+    else
+      doc_bad "$(pretty_path "$MAIN") aponta para um executável que não é a cópia fixa" "gita setup"
+    fi
+  fi
+
+  # Variáveis de ambiente
+  while IFS= read -r v; do
+    [ -n "$v" ] || continue
+    doc_bad "$(env_override_msg "$v")" "unset $v"
+  done <<EOF
+$(env_overrides)
+EOF
+
+  # Outro gita no PATH
+  local d other='' IFS_SAVE=$IFS
+  IFS=:
+  for d in $PATH; do
+    IFS=$IFS_SAVE
+    if [ -z "$d" ] || [ ! -f "$d/gita" ] || [ ! -x "$d/gita" ]; then continue; fi
+    if ! grep -q 'git-manager-accounts' "$d/gita" 2>/dev/null; then
+      other="$other $d/gita"
+    fi
+  done
+  IFS=$IFS_SAVE
+  if [ -n "$other" ]; then
+    doc_warn "outro programa chamado gita no PATH:$other" "remova-o ou coloque ~/.local/bin antes dele no PATH"
+  else
+    doc_ok "nenhum outro gita no PATH"
+  fi
+
+  # Conta
+  if [ -n "$name" ]; then
+    ACC_NAME=$name ACC_SCOPE=pedida ACC_ORIGIN="gita doctor $name"
+  else
+    local rc
+    resolve_account; rc=$?
+    case $rc in
+      0) ;;
+      1) doc_bad "nenhuma conta ativa" "gita switch NOME"; doc_end; return $? ;;
+      2) doc_bad "nome de conta inválido em $(pretty_path "$ACC_ORIGIN"): '$ACC_NAME'" "gita switch NOME --local"; doc_end; return $? ;;
+      *) doc_bad "a conta ativa '$ACC_NAME' não está cadastrada" "gita switch NOME"; doc_end; return $? ;;
+    esac
+  fi
+  name=$ACC_NAME
+  local login host key
+  login=$(acc_get "$name" gita.login)
+  host=$(acc_get "$name" gita.host); host=${host:-github.com}
+  key=$(acc_get "$name" gita.sshKey)
+  doc_ok "conta: $name ($login @ $host), escopo $ACC_SCOPE ($(pretty_path "$ACC_ORIGIN"))"
+
+  # Helper efetivo: o que o git realmente responde para o host.
+  # Só o username sai do pipe: a senha nunca fica em variável.
+  local u
+  u=$(
+    unset GIT_ASKPASS SSH_ASKPASS
+    export GIT_TERMINAL_PROMPT=0 GITA_ACCOUNT="$name"
+    printf 'protocol=https\nhost=%s\n\n' "$host" | git -c core.askPass= credential fill 2>/dev/null |
+      sed -n 's/^username=//p' | head -n 1
+  ) || u=''
+  if [ "$u" = "$login" ]; then
+    doc_ok "git credential devolve $login para https://$host"
+  else
+    local locals=''
+    in_repo && locals=$(git config --local --name-only --get-regexp '^credential\.' 2>/dev/null | tr '\n' ' ')
+    if [ -n "$locals" ]; then
+      doc_bad "o git não pede a senha ao gita (respondeu: ${u:-nada}). O .git/config tem: ${locals% }" "git config --local --remove-section credential (ou remova esse bloco do .git/config)"
+    else
+      doc_bad "o git não pede a senha ao gita (respondeu: ${u:-nada})" "gita setup"
+    fi
+  fi
+
+  # Token
+  local tok got
+  case $- in *x*) set +x ;; esac
+  tok=$(gh_token "$host" "$login") || tok=''
+  if [ -z "$tok" ]; then
+    doc_bad "sem token para $login no gh" "gh auth login --hostname $host --git-protocol https --web"
+  else
+    got=$(GH_TOKEN="$tok" GH_ENTERPRISE_TOKEN="$tok" gh api --hostname "$host" user --jq .login 2>/dev/null) || got=''
+    if [ "$got" = "$login" ]; then
+      doc_ok "token válido: gh api user responde $got"
+    elif [ -z "$got" ]; then
+      doc_bad "gh api user falhou para $login (sem rede ou token expirado)" "gh auth login --hostname $host --git-protocol https --web"
+    else
+      doc_bad "o token de $login responde como $got" "gh auth logout --hostname $host --user $login && gh auth login --hostname $host --web"
+    fi
+  fi
+  tok=''
+
+  # SSH
+  local sres sval sorig
+  if sres=$(effective_with_origin core.sshCommand); then
+    sval=${sres%%$'\n'*}; sorig=${sres#*$'\n'}; sorig=${sorig%$'\n'}
+  else
+    sval='' sorig=''
+  fi
+  case "$sval" in
+    *" __ssh") doc_ok "core.sshCommand efetivo é o gita" ;;
+    *) doc_bad "core.sshCommand efetivo não é o gita (${sval:-vazio}${sorig:+, em $(pretty_path "$sorig")})" "remova core.sshCommand de ${sorig:-onde estiver} ou rode: gita setup" ;;
+  esac
+  local ssh_remote=0 r url parts typ rh rp hn
+  if in_repo; then
+    while IFS= read -r r; do
+      [ -n "$r" ] || continue
+      url=$(git config --get "remote.$r.url" 2>/dev/null) || continue
+      parts=$(remote_parts "$url")
+      typ=${parts%% *}; parts=${parts#* }; rh=${parts%% *}; rp=${parts#* }
+      [ "$typ" = ssh ] || continue
+      if [ "$rh" = "${host%%:*}" ]; then
+        ssh_remote=1
+      elif ! is_managed_host "$rh"; then
+        hn=$(ssh -G "$rh" 2>/dev/null < /dev/null | awk '$1=="hostname"{print $2; exit}')
+        if [ -n "$hn" ] && [ "$hn" != "$rh" ] && is_managed_host "$hn"; then
+          doc_warn "o remote $r usa o alias SSH $rh (→ $hn), que o gita não controla" "git remote set-url $r git@$hn:$rp"
+        fi
+      fi
+    done <<EOF
+$(git remote 2>/dev/null)
+EOF
+  fi
+  if [ -n "$key" ]; then
+    if [ -r "$key" ]; then
+      doc_ok "chave SSH: $(pretty_path "$key")"
+      local sout hi helper
+      helper=$(helper_bin) || helper=$0
+      sout=$(GITA_ACCOUNT="$name" "$helper" __ssh -T -o BatchMode=yes -o ConnectTimeout=10 "git@${host%%:*}" 2>&1 < /dev/null)
+      hi=$(printf '%s\n' "$sout" | sed -n 's/^Hi \([^!]*\)!.*/\1/p' | head -n 1)
+      if [ "$hi" = "$login" ]; then
+        doc_ok "ssh -T git@${host%%:*} → Hi $login!"
+      elif [ -n "$hi" ]; then
+        doc_bad "a chave SSH autentica como $hi, não $login" "adicione $(pretty_path "$key").pub em https://${host%%:*}/settings/keys logado como $login, ou cadastre outra: gita add $name --ssh-key CAMINHO"
+      else
+        case "$sout" in
+          *"Host key verification failed"*)
+            doc_bad "a chave do servidor ${host%%:*} não está em ~/.ssh/known_hosts" "ssh -T git@${host%%:*} (confira a impressão digital e aceite)" ;;
+          *)
+            doc_bad "ssh -T git@${host%%:*} falhou: $(printf '%s\n' "$sout" | head -n 1)" "ssh -T -i $(pretty_path "$key") git@${host%%:*}" ;;
+        esac
+      fi
+    else
+      doc_bad "chave SSH não encontrada: $key" "gita add $name --ssh-key CAMINHO"
+    fi
+  elif [ "$ssh_remote" = 1 ]; then
+    doc_bad "este repositório usa remote SSH, mas a conta $name não tem chave SSH" "gita add $name --ssh-key ~/.ssh/id_ed25519"
+  else
+    doc_info "conta sem chave SSH (só HTTPS)"
+  fi
+
+  doc_end
+}
+
+doc_end() {
+  if [ "$DOC_FAIL" = 1 ]; then return $E_DIVERGE; fi
+  return 0
+}
+
+# ---------------------------------------------------------------- remove / uninstall
+
+# confirm "pergunta" YES -> 0 se confirmado
+confirm() {
+  local q=$1 yes=$2 ans
+  [ "$yes" = 1 ] && return 0
+  is_tty || die $E_USAGE "sem terminal para confirmar. Repita com --yes"
+  printf '%s [s/N]: ' "$q" >&2
+  IFS= read -r ans || ans=''
+  case "$ans" in s|S|sim|Sim|SIM|y|Y|yes) return 0 ;; esac
+  err "cancelado"
+  exit $E_UNEXPECTED
+}
+
+cmd_remove() {
+  local name='' yes=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -y|--yes) yes=1; shift ;;
+      -h|--help) say "Uso: gita remove NOME [--yes]"; return 0 ;;
+      -*) die $E_USAGE "opção desconhecida: $1" ;;
+      *) [ -z "$name" ] || die $E_USAGE "uso: gita remove NOME [--yes]"; name=$1; shift ;;
+    esac
+  done
+  [ -n "$name" ] || die $E_USAGE "uso: gita remove NOME [--yes]"
+  valid_name "$name" || die $E_USAGE "nome de conta inválido: '$name'"
+  check_git
+  acc_exists "$name" || die_unknown_account "$name"
+  local g; g=$(global_account) || g=''
+  if [ "$name" = "$g" ]; then
+    if [ "$(acc_count)" -le 1 ]; then
+      die $E_USAGE "$name é a única conta e está em uso. Para tirar o gita da máquina: gita uninstall"
+    fi
+    die $E_USAGE "$name é a conta global em uso. Troque antes: gita switch OUTRA"
+  fi
+  local login host
+  login=$(acc_get "$name" gita.login)
+  host=$(acc_get "$name" gita.host); host=${host:-github.com}
+  confirm "Remover a conta $name ($login) do gita? Ela continua logada no gh." "$yes"
+  rm -f "$(acc_file "$name")" || die $E_NOWRITE "não foi possível remover $(pretty_path "$(acc_file "$name")")"
+  write_main "$g"
+  ok "conta $name removida do gita"
+  note "ela continua logada no gh. Para deslogar: gh auth logout --hostname $host --user $login"
+  if in_repo && [ "$(git config --local --get gita.account 2>/dev/null)" = "$name" ]; then
+    warn "Este repositório estava fixado em $name e o push vai falhar."
+    note "Para fixar outra:  gita switch OUTRA --local"
+    note "Para desafixar:    gita switch --local --clear"
+  fi
+  return 0
+}
+
+cmd_uninstall() {
+  local yes=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -y|--yes) yes=1; shift ;;
+      -h|--help) say "Uso: gita uninstall [--yes]"; return 0 ;;
+      *) die $E_USAGE "uso: gita uninstall [--yes]" ;;
+    esac
+  done
+  check_git
+  case "$CFG" in */git-manager-accounts) ;; *) die $E_UNEXPECTED "diretório de configuração inesperado: $CFG" ;; esac
+  confirm "Remover o gita da configuração do git? As contas continuam logadas no gh." "$yes"
+
+  if include_present; then
+    git config --file "$USER_GITCONFIG" --fixed-value --unset-all include.path "$MAIN" ||
+      die $E_NOWRITE "não foi possível alterar $(pretty_path "$USER_GITCONFIG")"
+    if ! git config --file "$USER_GITCONFIG" --get-all include.path >/dev/null 2>&1; then
+      git config --file "$USER_GITCONFIG" --remove-section include 2>/dev/null
+    fi
+    ok "$(pretty_path "$USER_GITCONFIG") não inclui mais o gita"
+  fi
+  rm -rf "${CFG:?}/accounts" "${CFG:?}/bin" "$MAIN" "${CFG:?}"/*.tmp.* 2>/dev/null
+  if [ -d "$CFG/backup" ] && [ -n "$(ls -A "$CFG/backup" 2>/dev/null)" ]; then
+    note "os backups do ~/.gitconfig ficaram em $(pretty_path "$CFG/backup")"
+  else
+    rm -rf "$CFG"
+  fi
+  ok "gita desinstalado"
+  note "repositórios fixados com --local mantêm user.* no .git/config. Em cada um: git config --local --remove-section gita"
+  local self; self=$(self_path) || self=''
+  if [ -n "$self" ]; then
+    note "o executável continua em $(pretty_path "$self"). Para apagar: rm $(shq "$self")  (ou: npm uninstall -g git-manager-accounts)"
+  fi
+  return 0
+}
+
 # ---------------------------------------------------------------- ajuda
 
 usage() {
@@ -1093,14 +1533,17 @@ usage() {
 gita: alterna entre contas do GitHub já logadas no gh.
 
 Uso:
-  gita add NOME --login LOGIN --name "Nome" --email EMAIL [--host H] [--signing-key K]
+  gita add NOME --login LOGIN --name "Nome" --email EMAIL [--ssh-key CAMINHO]
   gita switch NOME              troca a conta da máquina toda
   gita switch NOME --local      fixa a conta só no repositório atual
   gita switch --local --clear   desafixa o repositório atual
   gita exec NOME -- COMANDO     usa a conta em um só comando, sem gravar nada
   gita status [--json]          mostra a conta e o e-mail em uso
   gita list [--json]            lista as contas cadastradas
+  gita doctor [NOME]            diagnóstico completo, com rede
+  gita remove NOME              apaga o cadastro de uma conta (não desloga do gh)
   gita setup                    prepara a configuração do git (idempotente)
+  gita uninstall                tira o gita da configuração do git
   gita help agents              instruções para colar no AGENTS.md ou CLAUDE.md
   gita --version
 
@@ -1110,9 +1553,11 @@ EOF
 
 usage_add() {
   cat <<'EOF'
-Uso: gita add NOME [--login L] [--email E] [--name N] [--host H] [--signing-key K]
+Uso: gita add NOME [--login L] [--email E] [--name N] [--host H]
+                   [--ssh-key CAMINHO] [--signing-key K]
 
 Cadastra uma conta já logada no gh (gh auth login). A primeira vira a global.
+Numa conta já cadastrada, atualiza só o que for informado.
 EOF
 }
 
@@ -1174,7 +1619,11 @@ main() {
     exec) cmd_exec "$@" ;;
     status) cmd_status "$@" ;;
     list|ls) cmd_list "$@" ;;
+    doctor) cmd_doctor "$@" ;;
+    remove|rm) cmd_remove "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
     __credential) cmd_credential "$@" ;;
+    __ssh) cmd_ssh "$@" ;;
     -v|--version|version) say "gita $GITA_VERSION" ;;
     help) cmd_help "$@" ;;
     ''|-h|--help) usage ;;
