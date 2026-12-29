@@ -75,7 +75,7 @@ setup() { common_setup; }
   [ "$(git log -1 --format='%cn <%ce>')" = "João Empresa <joao@empresa.com>" ]
 }
 
-@test "exec devolve o código de saída e preserva argumentos e stdin (cenário 10)" {
+@test "exec preserva o código de retorno, os argumentos e o stdin (cenário 10)" {
   two_accounts
   run "$GITA" exec pessoal -- sh -c 'exit 42'
   [ "$status" -eq 42 ]

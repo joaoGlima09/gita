@@ -26,7 +26,9 @@ jobs:
           fi
 
       - name: Testes
-        run: npm install -g bats@1.11.0 && bats tests/
+        run: |
+          npm install --silent --prefix "$RUNNER_TEMP/bats" bats@1.11.0
+          "$RUNNER_TEMP/bats/node_modules/.bin/bats" tests/
 
       - name: Montar os arquivos
         run: scripts/dist.sh dist && cat dist/SHA256SUMS

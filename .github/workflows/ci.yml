@@ -28,7 +28,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Instalar bats
-        run: npm install -g bats@1.11.0
+        run: |
+          npm install --silent --prefix "$RUNNER_TEMP/bats" bats@1.11.0
+          echo "$RUNNER_TEMP/bats/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Instalar zsh e fish (Ubuntu)
         if: runner.os == 'Linux'
