@@ -1,5 +1,7 @@
 # gita
 
+[![CI](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml/badge.svg)](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml)
+
 **English** · [Português](README.pt-BR.md)
 
 Switch between GitHub accounts on the same machine with one command, and **never commit or push with the wrong account**, even when the command is run by an AI agent (Claude Code, Codex).
@@ -10,7 +12,7 @@ gita switch work
 
 Instead of logging out and back in, `gita` keeps the four things that make up "the current account" in sync: the **commit author** (`user.name` / `user.email`), the **HTTPS credential** used by `git push`, the **SSH key** and the active **`gh`** account. When something doesn't match, it fails with a clear message instead of silently using another account.
 
-> **Status:** version 0.3.0 (phases 1 to 3 of [SPEC.md](SPEC.md)). HTTPS and SSH accounts, AI agents and diagnostics work: `add`, `switch`, `status`, `list`, `exec`, `doctor`, `remove` and `uninstall`. Packaged releases (curl and npm) come next. Tested on Ubuntu with git 2.43 and `gh` 2.45.
+> **Status:** version 0.4.0, all four phases of [SPEC.md](SPEC.md) done: HTTPS and SSH accounts, AI agents, diagnostics, releases and shell completions. CI runs every test on Ubuntu and on macOS with the system's Bash 3.2. The npm package is not published yet.
 
 ## Contents
 
@@ -49,10 +51,10 @@ gh auth login --hostname github.com --git-protocol https --web   # once per acco
 gh auth status
 ```
 
-Install from the clone (the one-line `curl` install works after the first release):
+Install:
 
 ```bash
-git clone https://github.com/joaoGlima09/gita.git && cd gita && ./install.sh
+curl -fsSL https://raw.githubusercontent.com/joaoGlima09/gita/main/install.sh | bash
 ```
 
 Register the accounts. The first one becomes the global account:
@@ -100,29 +102,38 @@ Nothing is exported to your shell: all state lives in git config files, so it wo
 
 ## Installation
 
-### From the clone (today)
-
-```bash
-./install.sh
-```
-
-Copies `bin/gita` to `~/.local/bin`, without sudo. If `~/.local/bin` is not in your `PATH`, the installer prints the line to add.
-
-### curl (after the first release)
+### curl (recommended)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/joaoGlima09/gita/main/install.sh | bash
 ```
 
-Downloads `gita` and `SHA256SUMS` from the latest release, checks the hash and installs to `~/.local/bin`. `GITA_VERSION=v0.1.0` pins a version. The script only runs once it has been downloaded in full.
+- Downloads `gita`, the shell completions and `SHA256SUMS` from the [latest release](https://github.com/joaoGlima09/gita/releases/latest), checks every hash and installs to `~/.local/bin`, without sudo. If a hash doesn't match, nothing is installed.
+- `GITA_VERSION=v0.4.0` pins a version. `GITA_INSTALL_DIR` changes the folder. `GITA_NO_COMPLETIONS=1` skips the completions.
+- The script only runs once it has been downloaded in full, and never asks questions.
+- If `~/.local/bin` is not in your `PATH`, it prints the line to add.
 
-### npm (after the first release)
+### npm (once published)
 
 ```bash
 npm install -g git-manager-accounts
 ```
 
-The package only ships the Bash script: no dependencies and no `postinstall`. The command is still `gita`.
+The package only ships the Bash script and the completions: no dependencies and no `postinstall`. The command is still `gita`, and git always calls a fixed copy, so switching Node versions with `nvm` doesn't break your pushes.
+
+### From the clone
+
+```bash
+git clone https://github.com/joaoGlima09/gita.git && cd gita && ./install.sh
+```
+
+### Shell completions
+
+`install.sh` installs them for bash (`~/.local/share/bash-completion/completions/gita`), fish (`~/.config/fish/completions/gita.fish`) and zsh (`~/.local/share/zsh/site-functions/_gita`). They complete commands, flags and **your account names**. In zsh, add this to `~/.zshrc`, before `compinit`:
+
+```zsh
+fpath=(~/.local/share/zsh/site-functions $fpath)
+```
 
 > **Name clash:** there is another tool called `gita` (it uses `~/.config/gita/`). This one keeps its files in `~/.config/git-manager-accounts/` and the installer warns if another `gita` is in your `PATH`.
 
@@ -309,7 +320,8 @@ git clone https://github.com/joaoGlima09/gita.git && cd gita
 Tests use [bats-core](https://github.com/bats-core/bats-core) and [ShellCheck](https://www.shellcheck.net/):
 
 ```bash
-shellcheck bin/gita install.sh tests/helpers/bin/gh tests/helpers/bin/ssh
+shellcheck bin/gita install.sh scripts/dist.sh tests/helpers/bin/gh tests/helpers/bin/ssh
+shellcheck -s bash tests/helpers/common.bash completions/gita.bash
 bats tests/
 ```
 
@@ -319,14 +331,24 @@ Each test runs with a temporary `HOME` (with a space and an accent in the path),
 
 ```
 bin/gita                single executable (Bash 3.2 compatible)
+completions/            bash, zsh and fish completions
 install.sh              installer used by curl
+scripts/dist.sh         builds the release files and SHA256SUMS
 package.json            npm package (distribution only)
+.github/workflows/      CI (Ubuntu and macOS) and release
 tests/*.bats            tests
 AGENTS.md               instructions for AI agents working on this repository
 tests/helpers/          fake gh and ssh, shared setup
 SPEC.md                 specification and phases
 TUTORIAL.md             first use on Ubuntu (Portuguese)
 ```
+
+### Releasing
+
+1. Update `GITA_VERSION` in `bin/gita` and `version` in `package.json` (a test checks they match).
+2. Commit, then tag and push: `git tag v0.5.0 && git push origin v0.5.0`.
+3. The release workflow runs the tests, builds the files with `scripts/dist.sh` and publishes the GitHub release with `SHA256SUMS`. The `curl` installer picks it up right away.
+4. npm: `npm publish` from a clean clone of the tag (needs an npm account with 2FA).
 
 ### Contributing
 
@@ -337,5 +359,6 @@ Read [SPEC.md](SPEC.md) first: it holds the design decisions and the scenarios e
 - [x] **Phase 1:** HTTPS accounts: `setup`, `add`, `list`, `switch` (global and per repository), `status`, credential helper, `install.sh`
 - [x] **Phase 2:** agents: `gita exec`, `--json`, `gita help agents`
 - [x] **Phase 3:** SSH and diagnostics: SSH keys per account, `doctor`, `remove`, `uninstall`
-- [ ] **Phase 4:** distribution: GitHub releases with `SHA256SUMS`, npm package, shell completions, CI on Ubuntu and macOS
+- [x] **Phase 4:** distribution: GitHub releases with `SHA256SUMS`, shell completions, CI on Ubuntu and macOS
+- [ ] Publish the npm package
 - [ ] Later: per-folder rules (`includeIf`), `gita clone ACCOUNT URL`, `pre-push` hook, Homebrew and `.deb`

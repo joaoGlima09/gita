@@ -2,7 +2,7 @@
 
 Os exemplos usam as contas `pessoal` e `trabalho`. Troque logins e e-mails pelos seus.
 
-> O `gita` ainda está em desenvolvimento, mas todos os passos abaixo já funcionam. Só a instalação por `curl` ou npm depende da primeira versão publicada (Fase 4). Até lá, clone o repositório e rode `./install.sh` dentro da pasta do projeto.
+> Todos os passos abaixo funcionam como estão escritos. Só a instalação pelo npm depende da publicação do pacote; até lá, use o `curl`.
 
 ## 1. Instalar o Git e o GitHub CLI
 
@@ -38,11 +38,13 @@ gh auth status
 curl -fsSL https://raw.githubusercontent.com/joaoGlima09/gita/main/install.sh | bash
 ```
 
-Se você já usa Node, também dá para instalar pelo npm:
+Quando o pacote estiver publicado, também dará para instalar pelo npm:
 
 ```bash
 npm install -g git-manager-accounts
 ```
+
+O instalador também configura o autocompletar: `gita sw<Tab>` vira `gita switch`, e `gita switch <Tab>` mostra as suas contas.
 
 Abra um terminal novo e teste com `gita --version`. Se aparecer "comando não encontrado", saia da sessão do Ubuntu e entre de novo.
 
