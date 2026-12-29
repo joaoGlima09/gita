@@ -1,0 +1,29 @@
+{
+  "name": "git-manager-accounts",
+  "version": "0.1.0",
+  "description": "Troque de conta do GitHub com um comando, sem commitar ou dar push com a conta errada.",
+  "bin": {
+    "gita": "bin/gita"
+  },
+  "files": [
+    "bin",
+    "completions"
+  ],
+  "os": [
+    "linux",
+    "darwin"
+  ],
+  "keywords": [
+    "git",
+    "github",
+    "gh",
+    "accounts",
+    "credential-helper"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/joaoGlima09/gita.git"
+  },
+  "homepage": "https://github.com/joaoGlima09/gita#readme",
+  "bugs": "https://github.com/joaoGlima09/gita/issues"
+}
