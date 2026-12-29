@@ -47,3 +47,46 @@ setup() { common_setup; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"username=joao-pessoal"* ]]
 }
+
+@test "install.sh pela release: confere o hash e instala o gita e o autocompletar" {
+  dist=$("$REPO_ROOT/scripts/dist.sh" "$BATS_TEST_TMPDIR/dist")
+  export GITA_INSTALL_DIR="$HOME/.local/bin" GITA_BASE_URL="file://$dist"
+  run bash < "$REPO_ROOT/install.sh"
+  [ "$status" -eq 0 ]
+  cmp "$REPO_ROOT/bin/gita" "$HOME/.local/bin/gita"
+  cmp "$REPO_ROOT/completions/gita.bash" "$HOME/.local/share/bash-completion/completions/gita"
+  cmp "$REPO_ROOT/completions/gita.fish" "$HOME/.config/fish/completions/gita.fish"
+  cmp "$REPO_ROOT/completions/_gita" "$HOME/.local/share/zsh/site-functions/_gita"
+  [[ "$output" == *"autocompletar instalado para: bash fish zsh"* ]]
+}
+
+@test "install.sh pela release com hash adulterado não instala nada" {
+  dist=$("$REPO_ROOT/scripts/dist.sh" "$BATS_TEST_TMPDIR/dist")
+  printf '\n# alterado\n' >> "$dist/gita"
+  export GITA_INSTALL_DIR="$HOME/.local/bin" GITA_BASE_URL="file://$dist"
+  run bash < "$REPO_ROOT/install.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"hash de gita não confere"* ]]
+  [ ! -e "$HOME/.local/bin/gita" ]
+  [ ! -e "$HOME/.local/share/bash-completion" ]
+}
+
+@test "install.sh com GITA_NO_COMPLETIONS=1 instala só o executável" {
+  dist=$("$REPO_ROOT/scripts/dist.sh" "$BATS_TEST_TMPDIR/dist")
+  export GITA_INSTALL_DIR="$HOME/.local/bin" GITA_BASE_URL="file://$dist" GITA_NO_COMPLETIONS=1
+  run bash < "$REPO_ROOT/install.sh"
+  [ "$status" -eq 0 ]
+  [ -x "$HOME/.local/bin/gita" ]
+  [ ! -e "$HOME/.local/share/bash-completion" ]
+}
+
+@test "SHA256SUMS da release lista os quatro arquivos" {
+  dist=$("$REPO_ROOT/scripts/dist.sh" "$BATS_TEST_TMPDIR/dist")
+  run awk '{print $2}' "$dist/SHA256SUMS"
+  [ "$output" = $'gita\ngita.bash\n_gita\ngita.fish' ]
+}
+
+@test "versão do package.json bate com a do gita" {
+  v=$("$GITA" --version)
+  grep -q "\"version\": \"${v#gita }\"" "$REPO_ROOT/package.json"
+}
