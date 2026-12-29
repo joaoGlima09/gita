@@ -5,7 +5,7 @@
 set -u
 set -o pipefail
 
-GITA_VERSION="0.1.0"
+GITA_VERSION="0.2.0"
 
 E_UNEXPECTED=1
 E_USAGE=2
@@ -760,13 +760,75 @@ switch_clear() {
   return 0
 }
 
+# ---------------------------------------------------------------- json
+
+# Escapa uma string para JSON (sem aspas externas).
+json_esc() {
+  local s=$1
+  s=${s//\\/\\\\}
+  s=${s//\"/\\\"}
+  s=${s//$'\n'/\\n}
+  s=${s//$'\r'/\\r}
+  s=${s//$'\t'/\\t}
+  printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037'
+}
+
+json_str() { printf '"%s"' "$(json_esc "$1")"; }
+
+# json_str_or_null VALOR
+json_str_or_null() {
+  if [ -n "$1" ]; then json_str "$1"; else printf 'null'; fi
+}
+
+# Lista de linhas -> array JSON de strings.
+json_lines_array() {
+  local first=1 l
+  printf '['
+  while IFS= read -r l; do
+    [ -n "$l" ] || continue
+    [ "$first" = 1 ] || printf ','
+    json_str "$l"
+    first=0
+  done <<EOF
+$1
+EOF
+  printf ']'
+}
+
 # ---------------------------------------------------------------- list
 
 cmd_list() {
-  [ $# -eq 0 ] || die $E_USAGE "uso: gita list"
+  local json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      *) die $E_USAGE "uso: gita list [--json]" ;;
+    esac
+  done
   local active='' g n mark extra
   if resolve_account; then active=$ACC_NAME; fi
   g=$(global_account) || g=''
+
+  if [ "$json" = 1 ]; then
+    local first=1 h
+    printf '{"schema":1,"accounts":['
+    while IFS= read -r n; do
+      [ -n "$n" ] || continue
+      [ "$first" = 1 ] || printf ','
+      first=0
+      h=$(acc_get "$n" gita.host); h=${h:-github.com}
+      printf '{"name":%s,"login":%s,"host":%s,"email":%s,"active":%s,"default":%s}' \
+        "$(json_str "$n")" "$(json_str "$(acc_get "$n" gita.login)")" "$(json_str "$h")" \
+        "$(json_str "$(acc_get "$n" user.email)")" \
+        "$([ "$n" = "$active" ] && echo true || echo false)" \
+        "$([ "$n" = "$g" ] && echo true || echo false)"
+    done <<EOF
+$(acc_list)
+EOF
+    printf ']}\n'
+    return 0
+  fi
+
   local any=0
   while IFS= read -r n; do
     [ -n "$n" ] || continue
@@ -785,15 +847,33 @@ EOF
 
 # ---------------------------------------------------------------- status
 
+# Saída de erro do status: texto em stderr ou JSON em stdout.
+status_fail() {
+  local json=$1 code=$2 msg=$3
+  if [ "$json" = 1 ]; then
+    printf '{"schema":1,"account":null,"login":null,"host":null,"scope":null,"origin":null,"name":null,"email":null,"gh":null,"ok":false,"problems":[%s]}\n' "$(json_str "$msg")"
+    exit "$code"
+  fi
+  die "$code" "$msg"
+}
+
 cmd_status() {
-  [ $# -eq 0 ] || die $E_USAGE "uso: gita status"
+  local json=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --json) json=1; shift ;;
+      *) die $E_USAGE "uso: gita status [--json]" ;;
+    esac
+  done
   check_git
-  local rc
+  local rc list
   resolve_account; rc=$?
   case $rc in
-    1) die $E_NOACCOUNT "nenhuma conta ativa. Rode: gita switch NOME (ou gita add NOME, se ainda não cadastrou)" ;;
-    2) die $E_NOACCOUNT "nome de conta inválido em $(pretty_path "$ACC_ORIGIN"): '$ACC_NAME'. Rode: gita switch NOME --local" ;;
-    3) die_unknown_account "$ACC_NAME" ;;
+    1) status_fail "$json" $E_NOACCOUNT "nenhuma conta ativa. Rode: gita switch NOME (ou gita add NOME, se ainda não cadastrou)" ;;
+    2) status_fail "$json" $E_NOACCOUNT "nome de conta inválido em $(pretty_path "$ACC_ORIGIN"): '$ACC_NAME'. Rode: gita switch NOME --local" ;;
+    3)
+      list=$(acc_list | tr '\n' ' ')
+      status_fail "$json" $E_NOACCOUNT "a conta ativa '$ACC_NAME' ($(pretty_path "$ACC_ORIGIN")) não está cadastrada. Disponíveis: ${list% }. Rode: gita switch NOME" ;;
   esac
 
   local name=$ACC_NAME login host want_name want_email
@@ -814,6 +894,7 @@ cmd_status() {
   case $scope in command) scope='exec' ;; esac
   local ghact; ghact=$(gh_active "$host")
 
+  # Com variáveis de autor definidas, o commit sai com elas, não com user.*.
   local problems='' v
   while IFS= read -r v; do
     [ -n "$v" ] || continue
@@ -834,6 +915,16 @@ EOF
     problems="${problems}a conta $login não aparece logada no gh em $host. Rode: gh auth login --hostname $host --git-protocol https --web"$'\n'
   fi
 
+  if [ "$json" = 1 ]; then
+    printf '{"schema":1,"account":%s,"login":%s,"host":%s,"scope":%s,"origin":%s,"name":%s,"email":%s,"gh":%s,"ok":%s,"problems":%s}\n' \
+      "$(json_str "$name")" "$(json_str "$login")" "$(json_str "$host")" "$(json_str "$scope")" \
+      "$(json_str "$(pretty_path "$ACC_ORIGIN")")" "$(json_str "$eff_name")" "$(json_str "$eff_email")" \
+      "$(json_str_or_null "$ghact")" "$([ -z "$problems" ] && echo true || echo false)" \
+      "$(json_lines_array "$problems")"
+    [ -z "$problems" ] || return $E_DIVERGE
+    return 0
+  fi
+
   say "conta:   $name ($login @ $host)"
   say "escopo:  $scope  ($(pretty_path "$ACC_ORIGIN"))"
   say "autor:   $eff_name <$eff_email>"
@@ -849,6 +940,95 @@ EOF
   fi
   ok "tudo coerente"
   return 0
+}
+
+# ---------------------------------------------------------------- exec
+
+E_EXEC=125
+
+exec_die() { err "$*"; exit $E_EXEC; }
+
+# Caminho absoluto do gita que o git deve chamar como credential helper.
+helper_bin() {
+  if [ -x "$GITA_BIN" ]; then printf '%s' "$GITA_BIN"; return 0; fi
+  local p; p=$(self_path) || return 1
+  printf '%s/%s' "$(cd "$(dirname "$p")" && pwd)" "${p##*/}"
+}
+
+cmd_exec() {
+  local name='' with_token=0 sep=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --) sep=1; shift; break ;;
+      --with-token) with_token=1; shift ;;
+      -h|--help) usage_exec; return 0 ;;
+      -*) exec_die "opção desconhecida: $1. Uso: gita exec CONTA [--with-token] -- COMANDO" ;;
+      *) [ -z "$name" ] || exec_die "falta o -- antes do comando. Uso: gita exec ${name} -- $1 ..."; name=$1; shift ;;
+    esac
+  done
+  [ -n "$name" ] || exec_die "uso: gita exec CONTA [--with-token] -- COMANDO [ARGS...]"
+  [ "$sep" = 1 ] || exec_die "falta o -- antes do comando. Uso: gita exec $name -- COMANDO"
+  [ $# -gt 0 ] || exec_die "falta o comando depois do --. Ex.: gita exec $name -- git push"
+  valid_name "$name" || exec_die "nome de conta inválido: '$name'"
+  command -v git >/dev/null 2>&1 || exec_die "git não encontrado."
+  version_ge "$(git_version)" "2.31" || exec_die "git $(git_version) é antigo; o gita exec precisa do 2.31 ou mais novo."
+  if ! acc_exists "$name"; then
+    local list; list=$(acc_list | tr '\n' ' ')
+    exec_die "conta '$name' não existe. Disponíveis: ${list% }. Para ver: gita list"
+  fi
+
+  local host login uname email sigkey fmt sign helper
+  host=$(acc_get "$name" gita.host); host=${host:-github.com}
+  valid_host "$host" || exec_die "host inválido na conta $name: '$host'"
+  login=$(acc_get "$name" gita.login)
+  uname=$(acc_get "$name" user.name)
+  email=$(acc_get "$name" user.email)
+  sigkey=$(acc_get "$name" user.signingkey) || sigkey=''
+  fmt=$(acc_get "$name" gpg.format) || fmt=''
+  sign=$(acc_get "$name" commit.gpgsign) || sign=''
+  helper=$(helper_bin) || exec_die "não foi possível achar o caminho do gita. Rode: gita setup"
+
+  local n=${GIT_CONFIG_COUNT:-0}
+  case "$n" in ''|*[!0-9]*) exec_die "GIT_CONFIG_COUNT inválido: '$n'. Rode: unset GIT_CONFIG_COUNT" ;; esac
+
+  # Cada par entra depois de todos os arquivos de configuração e vence todos.
+  _cfg() { export "GIT_CONFIG_KEY_$n=$1" "GIT_CONFIG_VALUE_$n=$2"; n=$((n + 1)); }
+  _cfg gita.account "$name"
+  _cfg user.name "$uname"
+  _cfg user.email "$email"
+  if [ -n "$sigkey" ]; then
+    _cfg user.signingkey "$sigkey"
+    [ -n "$fmt" ] && _cfg gpg.format "$fmt"
+    _cfg commit.gpgsign "${sign:-true}"
+  else
+    # Não herdar a assinatura de outra conta fixada no repositório.
+    _cfg commit.gpgsign false
+  fi
+  _cfg "credential.https://$host.helper" ""
+  _cfg "credential.https://$host.helper" "!$(shq "$helper") __credential"
+  export GIT_CONFIG_COUNT=$n
+  export GITA_ACCOUNT="$name"
+  unset GIT_AUTHOR_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_NAME GIT_COMMITTER_EMAIL
+  unset GIT_SSH_COMMAND GIT_SSH
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+
+  # Token só para o gh ou com --with-token, para não vazar para qualquer script.
+  local base=${1##*/}
+  if [ "$base" = gh ] || [ "$with_token" = 1 ]; then
+    case $- in *x*) set +x ;; esac
+    local tok
+    tok=$(gh_token "$host" "$login") || tok=''
+    [ -n "$tok" ] || exec_die "sem token para $login em $host. Rode: gh auth login --hostname $host --git-protocol https --web"
+    if [ "$host" = github.com ]; then
+      export GH_TOKEN="$tok"
+    else
+      export GH_ENTERPRISE_TOKEN="$tok" GH_HOST="$host"
+    fi
+    tok=''
+  fi
+
+  command -v "$1" >/dev/null 2>&1 || exec_die "comando não encontrado: $1"
+  exec "$@"
 }
 
 # ---------------------------------------------------------------- credential
@@ -917,9 +1097,11 @@ Uso:
   gita switch NOME              troca a conta da máquina toda
   gita switch NOME --local      fixa a conta só no repositório atual
   gita switch --local --clear   desafixa o repositório atual
-  gita status                   mostra a conta e o e-mail em uso
-  gita list                     lista as contas cadastradas
+  gita exec NOME -- COMANDO     usa a conta em um só comando, sem gravar nada
+  gita status [--json]          mostra a conta e o e-mail em uso
+  gita list [--json]            lista as contas cadastradas
   gita setup                    prepara a configuração do git (idempotente)
+  gita help agents              instruções para colar no AGENTS.md ou CLAUDE.md
   gita --version
 
 Mais: https://github.com/joaoGlima09/gita
@@ -944,6 +1126,42 @@ Com --local, fixa a conta só no repositório atual.
 EOF
 }
 
+usage_exec() {
+  cat <<'EOF'
+Uso: gita exec NOME [--with-token] -- COMANDO [ARGS...]
+
+Roda o comando com a conta NOME, sem gravar nada em disco.
+O GH_TOKEN só é definido quando o comando é gh ou com --with-token.
+
+  gita exec trabalho -- git commit -m "fix: corrige login"
+  gita exec trabalho -- git push
+  gita exec trabalho -- gh pr create --fill
+EOF
+}
+
+help_agents() {
+  cat <<'EOF'
+## Contas do GitHub
+Esta máquina tem mais de uma conta, gerenciadas pelo `gita`.
+- Antes do primeiro commit, rode `gita status --json` e confira `account` e `email`.
+- Se eu pedir uma conta específica, use `gita exec CONTA -- git commit ...` e o mesmo para `git push` e `gh`.
+- Não rode `git config user.*` nem `gh auth switch`.
+- `gita switch CONTA` muda a máquina toda: só rode se eu pedir para trocar de conta. Para fixar um repositório, use `gita switch CONTA --local`.
+- Se o `gita` falhar, pare e me avise. Não tente outra conta.
+EOF
+}
+
+cmd_help() {
+  case "${1:-}" in
+    '') usage ;;
+    agents) help_agents ;;
+    add) usage_add ;;
+    switch) usage_switch ;;
+    exec) usage_exec ;;
+    *) die $E_USAGE "tópico de ajuda desconhecido: $1. Tópicos: agents, add, switch, exec" ;;
+  esac
+}
+
 # ---------------------------------------------------------------- main
 
 main() {
@@ -953,11 +1171,13 @@ main() {
     setup) cmd_setup "$@" ;;
     add) cmd_add "$@" ;;
     switch) cmd_switch "$@" ;;
+    exec) cmd_exec "$@" ;;
     status) cmd_status "$@" ;;
     list|ls) cmd_list "$@" ;;
     __credential) cmd_credential "$@" ;;
     -v|--version|version) say "gita $GITA_VERSION" ;;
-    ''|-h|--help|help) usage ;;
+    help) cmd_help "$@" ;;
+    ''|-h|--help) usage ;;
     *) err "comando desconhecido: $cmd"; usage >&2; exit $E_USAGE ;;
   esac
 }
