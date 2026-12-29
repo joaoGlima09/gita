@@ -25,12 +25,12 @@ Instruções para agentes de IA (Claude Code, Codex e outros) que trabalham nest
 ## Testes
 
 ```bash
-shellcheck bin/gita install.sh tests/helpers/bin/gh
+shellcheck bin/gita install.sh tests/helpers/bin/gh tests/helpers/bin/ssh
 shellcheck -s bash tests/helpers/common.bash
 bats tests/
 ```
 
-Cada teste usa um `HOME` temporário (com espaço e acento no caminho), um `GH_CONFIG_DIR` próprio e o `gh` falso de `tests/helpers/bin/gh`.
+Cada teste usa um `HOME` temporário (com espaço e acento no caminho), um `GH_CONFIG_DIR` próprio e o `gh` e o `ssh` falsos de `tests/helpers/bin/`.
 
 ## Commits
 

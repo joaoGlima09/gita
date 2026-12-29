@@ -10,7 +10,7 @@ gita switch work
 
 Instead of logging out and back in, `gita` keeps the four things that make up "the current account" in sync: the **commit author** (`user.name` / `user.email`), the **HTTPS credential** used by `git push`, the **SSH key** and the active **`gh`** account. When something doesn't match, it fails with a clear message instead of silently using another account.
 
-> **Status:** version 0.2.0 (phases 1 and 2 of [SPEC.md](SPEC.md)). HTTPS accounts and AI agents work: `setup`, `add`, `list`, `switch`, `status`, `exec`, `--json` and `help agents`. SSH accounts and `doctor` come next. Tested on Ubuntu with git 2.43 and `gh` 2.45.
+> **Status:** version 0.3.0 (phases 1 to 3 of [SPEC.md](SPEC.md)). HTTPS and SSH accounts, AI agents and diagnostics work: `add`, `switch`, `status`, `list`, `exec`, `doctor`, `remove` and `uninstall`. Packaged releases (curl and npm) come next. Tested on Ubuntu with git 2.43 and `gh` 2.45.
 
 ## Contents
 
@@ -34,9 +34,9 @@ Instead of logging out and back in, `gita` keeps the four things that make up "t
 | Commit author | `user.name` / `user.email` | The commit shows up under the other account, with no error | ✓ |
 | HTTPS push/pull | git credential helper | 403 or "repository not found" | ✓ |
 | `gh` (PRs, issues) | active `gh` account | PR opened by the wrong account | ✓ (global switch) |
-| SSH push/pull | key used by `ssh` | 403 or "repository not found" | phase 3 |
+| SSH push/pull | key used by `ssh` | 403 or "repository not found" | ✓ |
 
-`gh auth switch` already exists, but it only covers the credential and `gh`, and only globally. `gita` adds the commit author and lets you **pin an account to a single repository**.
+`gh auth switch` already exists, but it only covers the credential and `gh`, and only globally. `gita` adds the commit author and the SSH key, and lets you **pin an account to a single repository**.
 
 `gita` **does not store tokens**. It asks `gh` for the right account's token at push time (`gh auth token --user LOGIN`), so your accounts stay where they already are: in `gh`, in the system keyring.
 
@@ -81,12 +81,17 @@ A step-by-step guide for a first setup on Ubuntu is in [TUTORIAL.md](TUTORIAL.md
 [credential "https://github.com"]
 	helper =
 	helper = !'/home/you/.config/git-manager-accounts/bin/gita' __credential
+[core]
+	sshCommand = '/home/you/.config/git-manager-accounts/bin/gita' __ssh
+[ssh]
+	variant = ssh
 [include]
 	path = accounts/personal.gitconfig
 ```
 
 - The empty `helper =` discards earlier helpers (including the one from `gh auth setup-git`), so git asks only `gita` for the password of that host. Other hosts, like `gitlab.com`, keep their own helpers.
 - `include.path` points to the global account. `gita switch NAME` changes that line.
+- `core.sshCommand` routes SSH through `gita`: for a host that belongs to an account, it runs `ssh -i KEY -o IdentitiesOnly=yes` with the active account's key. Any other host (your servers, `gitlab.com`) goes to plain `ssh`, unchanged.
 - `gita switch NAME --local` writes `gita.account`, `user.name` and `user.email` to the repository's `.git/config`. Local wins over global.
 - On `git push`, git calls `gita __credential get`. `gita` resolves the account (`GITA_ACCOUNT` → local → global), asks `gh` for that account's token and answers with it. With no account, a different host or no token, it explains why on stderr and tells git to stop (`quit=1`), never falling back to another account.
 - git calls a **fixed copy** of `gita` (`~/.config/git-manager-accounts/bin/gita`), so pushes keep working if the installed copy moves (for example, when switching Node versions with `nvm`).
@@ -131,18 +136,24 @@ The package only ships the Bash script: no dependencies and no `postinstall`. Th
 | See the account in use | `gita status` |
 | List the accounts | `gita list` |
 | Use an account for one command only | `gita exec work -- git push` |
+| Add an SSH key to an account | `gita add work --ssh-key ~/.ssh/id_work` |
+| Check everything (with network) | `gita doctor` |
+| Remove an account from `gita` | `gita remove work` |
+| Remove `gita` from git's config | `gita uninstall` |
 | Register or update an account | `gita add NAME --login L --name N --email E` |
 
 ### `gita add NAME`
 
 ```
-gita add NAME [--login L] [--email E] [--name N] [--host H] [--signing-key K]
+gita add NAME [--login L] [--email E] [--name N] [--host H] [--ssh-key PATH] [--signing-key K]
 ```
 
 - In an interactive terminal, asks for what is missing and lists the accounts logged in to `gh`. Without a terminal, exits with 2 and names the missing flag.
 - If the login is not in `gh`, tells you to run `gh auth login`. `gita` never asks for a password or token.
 - Without `--email`, suggests GitHub's private address (`ID+LOGIN@users.noreply.github.com`).
+- `--ssh-key` takes the **private** key (`~/.ssh/id_work`, not the `.pub`). Needed only for SSH remotes (`git@github.com:...`).
 - `--host` supports GitHub Enterprise Server. `--signing-key` enables signed commits for that account.
+- On an existing account, only what you pass changes: `gita add work --ssh-key ~/.ssh/id_work` keeps the login, name and email. `--ssh-key ''` removes the key.
 
 ### `gita switch NAME`
 
@@ -192,6 +203,30 @@ gita exec work -- gh pr create --fill
 - Removes `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, `GH_TOKEN` and `GITHUB_TOKEN` from the environment.
 - Sets `GH_TOKEN` **only** when the command is `gh` or with `--with-token`, so the token doesn't leak to any script.
 - Ends with `exec`: arguments, stdin, stdout and exit code are preserved. If `gita` itself fails before running the command, it exits with 125.
+- Also sets `core.sshCommand`, so SSH remotes use that account's key.
+
+### `gita doctor [NAME]`
+
+Full diagnosis, with network, of the active account (or `NAME`). One ✓ or ✗ per item, and the fix for each ✗:
+
+```
+✓ git 2.43.0
+✓ gh 2.45.0
+✓ ~/.gitconfig inclui ~/.config/git-manager-accounts/main.gitconfig
+✓ conta: work (joao-company @ github.com), escopo local (.git/config)
+✓ git credential devolve joao-company para https://github.com
+✓ token válido: gh api user responde joao-company
+✗ a chave SSH autentica como joao-personal, não joao-company
+    correção: adicione ~/.ssh/id_work.pub em https://github.com/settings/keys logado como joao-company
+```
+
+It checks the git and `gh` versions, the include and the fixed copy, environment variables that override the config, **which helper git really uses** (a `credential.helper` in `.git/config` can get in front of `gita`), that the token answers as the expected login, the SSH key with `ssh -T` (comparing the login in "Hi LOGIN!"), remotes using SSH aliases (`git@github-work:...`, which `gita` doesn't control) and other `gita` programs in your `PATH`. Exits with 0 when everything is ✓ and 6 otherwise.
+
+### `gita remove NAME` and `gita uninstall`
+
+- `remove` deletes only the account's entry in `gita` (it stays logged in to `gh`) and refuses the global account in use.
+- `uninstall` removes the include from `~/.gitconfig` and `gita`'s files, keeping the backups. Repositories pinned with `--local` keep their local `user.*`.
+- Both ask for confirmation; without a terminal, they require `--yes`.
 
 > The tool's messages are in Portuguese for now.
 
@@ -248,7 +283,8 @@ All files are plain git config files. No tokens are written anywhere.
 
 ## Limitations
 
-- Only HTTPS remotes for now. With an SSH remote, `switch` warns and shows the `git remote set-url` to switch to HTTPS.
+- SSH aliases from `~/.ssh/config` (`git@github-work:...`) are not controlled by `gita`: use `git@github.com:...` and let `gita` pick the key. `gita doctor` warns about them.
+- With several keys in `ssh-agent`, a key listed for the host in `~/.ssh/config` may still be offered. Not yet verified with real keys.
 - GitHub and GitHub Enterprise Server only (no GitLab or Bitbucket).
 - Doesn't rewrite the author of existing commits. For the last commit not yet pushed: `git commit --amend --reset-author --no-edit`.
 - git drops `GIT_CONFIG_COUNT` when entering submodules. To commit in one with `exec`, run `gita exec` inside it.
@@ -259,7 +295,8 @@ All files are plain git config files. No tokens are written anywhere.
 - **I switched, but the project still uses the other account:** it is pinned. Run `gita switch NAME --local` or `gita switch --local --clear`.
 - **The commit came out with the wrong author:** switch the account and run `git commit --amend --reset-author --no-edit` (fixes only the last commit).
 - **The push asks for a username and password:** check that the remote is HTTPS (`git remote -v`) and that the account is logged in (`gh auth status`).
-- **Undo everything:** remove the `include` line from the end of `~/.gitconfig` (the original is in `~/.config/git-manager-accounts/backup/`). `gita uninstall` comes in phase 3.
+- **Something else is wrong:** run `gita doctor`. It shows the fix for each problem.
+- **Undo everything:** `gita uninstall`. The original `~/.gitconfig` is kept in `~/.config/git-manager-accounts/backup/`.
 
 ## Development
 
@@ -272,11 +309,11 @@ git clone https://github.com/joaoGlima09/gita.git && cd gita
 Tests use [bats-core](https://github.com/bats-core/bats-core) and [ShellCheck](https://www.shellcheck.net/):
 
 ```bash
-shellcheck bin/gita install.sh tests/helpers/bin/gh
+shellcheck bin/gita install.sh tests/helpers/bin/gh tests/helpers/bin/ssh
 bats tests/
 ```
 
-Each test runs with a temporary `HOME` (with a space and an accent in the path), its own `GH_CONFIG_DIR` and a fake `gh`. **No test touches your real configuration or the network.**
+Each test runs with a temporary `HOME` (with a space and an accent in the path), its own `GH_CONFIG_DIR` and fake `gh` and `ssh`. **No test touches your real configuration or the network.**
 
 ### Project structure
 
@@ -286,7 +323,7 @@ install.sh              installer used by curl
 package.json            npm package (distribution only)
 tests/*.bats            tests
 AGENTS.md               instructions for AI agents working on this repository
-tests/helpers/          fake gh and shared setup
+tests/helpers/          fake gh and ssh, shared setup
 SPEC.md                 specification and phases
 TUTORIAL.md             first use on Ubuntu (Portuguese)
 ```
@@ -299,6 +336,6 @@ Read [SPEC.md](SPEC.md) first: it holds the design decisions and the scenarios e
 
 - [x] **Phase 1:** HTTPS accounts: `setup`, `add`, `list`, `switch` (global and per repository), `status`, credential helper, `install.sh`
 - [x] **Phase 2:** agents: `gita exec`, `--json`, `gita help agents`
-- [ ] **Phase 3:** SSH and diagnostics: SSH keys per account, `doctor`, `remove`, `uninstall`
+- [x] **Phase 3:** SSH and diagnostics: SSH keys per account, `doctor`, `remove`, `uninstall`
 - [ ] **Phase 4:** distribution: GitHub releases with `SHA256SUMS`, npm package, shell completions, CI on Ubuntu and macOS
 - [ ] Later: per-folder rules (`includeIf`), `gita clone ACCOUNT URL`, `pre-push` hook, Homebrew and `.deb`

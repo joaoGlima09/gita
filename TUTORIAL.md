@@ -92,7 +92,18 @@ Esse projeto usa sempre `trabalho`, mesmo que você troque a conta global. Para 
 gita switch --local --clear
 ```
 
-## 7. Usar com Claude Code ou Codex
+## 7. Usar SSH (opcional)
+
+Só é preciso se o remote do projeto for SSH (`git@github.com:...`). Com HTTPS, pule este passo.
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/id_trabalho -C joao@empresa.com
+gita add trabalho --ssh-key ~/.ssh/id_trabalho
+```
+
+Adicione o conteúdo de `~/.ssh/id_trabalho.pub` em <https://github.com/settings/keys>, logado com a conta de **trabalho**. Use sempre `git@github.com:...` no remote: o `gita` escolhe a chave da conta ativa.
+
+## 8. Usar com Claude Code ou Codex
 
 Rode `gita help agents` e cole o resultado no `AGENTS.md` ou `CLAUDE.md` do projeto. Depois é só pedir: *"faça o commit com a conta trabalho"*. O agente roda:
 
@@ -112,10 +123,11 @@ O `exec` usa a conta só naquele comando, sem trocar a sua.
 | Ver a conta em uso | `gita status` |
 | Listar as contas | `gita list` |
 | Usar uma conta em um só comando | `gita exec trabalho -- git push` |
+| Conferir tudo | `gita doctor` |
 
 ## Se algo der errado
 
-- **"Repository not found" ou erro 403 no push:** quase sempre é a conta errada. Rode `gita status`.
+- **"Repository not found" ou erro 403 no push:** quase sempre é a conta errada. Rode `gita status` e, se não resolver, `gita doctor`.
 - **Troquei, mas o projeto continua na outra conta:** ele está fixado. Rode `gita switch NOME --local` ou `gita switch --local --clear`.
 - **Commit saiu com o autor errado e ainda não dei push:** troque a conta e rode `git commit --amend --reset-author --no-edit`. Corrige só o último commit.
 - **O push pede usuário e senha:** veja se o remote é HTTPS com `git remote -v` e se a conta está logada com `gh auth status`.
