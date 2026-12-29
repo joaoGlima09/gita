@@ -1,7 +1,5 @@
 # gita
 
-<img src="docs/logo.png" alt="gita logo" width="320">
-
 [![CI](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml/badge.svg)](https://github.com/joaoGlima09/gita/actions/workflows/ci.yml) [![npm](https://img.shields.io/npm/v/git-manager-accounts)](https://www.npmjs.com/package/git-manager-accounts)
 
 **English** · [Português](README.pt-BR.md)
