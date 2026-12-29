@@ -28,6 +28,7 @@ Em vez de deslogar e logar de novo, o `gita` mantém coerentes as quatro coisas 
 - [Se algo der errado](#se-algo-der-errado)
 - [Desenvolvimento](#desenvolvimento)
 - [Roadmap](#roadmap)
+- [Licença](#licença)
 
 ## O que ele faz
 
@@ -109,7 +110,7 @@ curl -fsSL https://raw.githubusercontent.com/joaoGlima09/gita/main/install.sh | 
 ```
 
 - Baixa o `gita`, o autocompletar e o `SHA256SUMS` da [última release](https://github.com/joaoGlima09/gita/releases/latest), confere todos os hashes e instala em `~/.local/bin`, sem sudo. Se um hash não bater, nada é instalado.
-- `GITA_VERSION=v0.4.0` fixa uma versão. `GITA_INSTALL_DIR` muda a pasta. `GITA_NO_COMPLETIONS=1` pula o autocompletar.
+- `GITA_VERSION=v0.4.1` fixa uma versão. `GITA_INSTALL_DIR` muda a pasta. `GITA_NO_COMPLETIONS=1` pula o autocompletar.
 - O script só executa depois de baixado por inteiro e nunca faz perguntas.
 - Se `~/.local/bin` não estiver no `PATH`, ele mostra a linha a adicionar.
 
@@ -360,3 +361,7 @@ Leia o [SPEC.md](SPEC.md) antes: ele tem as decisões de arquitetura e os cenár
 - [x] **Fase 4:** distribuição: releases no GitHub com `SHA256SUMS`, autocompletar, CI em Ubuntu e macOS
 - [ ] Publicar o pacote npm
 - [ ] Depois: regra por pasta (`includeIf`), `gita clone CONTA URL`, hook `pre-push`, Homebrew e `.deb`
+
+## Licença
+
+[MIT](LICENSE) © joaoGlima09

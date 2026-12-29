@@ -28,6 +28,7 @@ Instead of logging out and back in, `gita` keeps the four things that make up "t
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
 - [Roadmap](#roadmap)
+- [License](#license)
 
 ## What it does
 
@@ -109,7 +110,7 @@ curl -fsSL https://raw.githubusercontent.com/joaoGlima09/gita/main/install.sh | 
 ```
 
 - Downloads `gita`, the shell completions and `SHA256SUMS` from the [latest release](https://github.com/joaoGlima09/gita/releases/latest), checks every hash and installs to `~/.local/bin`, without sudo. If a hash doesn't match, nothing is installed.
-- `GITA_VERSION=v0.4.0` pins a version. `GITA_INSTALL_DIR` changes the folder. `GITA_NO_COMPLETIONS=1` skips the completions.
+- `GITA_VERSION=v0.4.1` pins a version. `GITA_INSTALL_DIR` changes the folder. `GITA_NO_COMPLETIONS=1` skips the completions.
 - The script only runs once it has been downloaded in full, and never asks questions.
 - If `~/.local/bin` is not in your `PATH`, it prints the line to add.
 
@@ -362,3 +363,7 @@ Read [SPEC.md](SPEC.md) first: it holds the design decisions and the scenarios e
 - [x] **Phase 4:** distribution: GitHub releases with `SHA256SUMS`, shell completions, CI on Ubuntu and macOS
 - [ ] Publish the npm package
 - [ ] Later: per-folder rules (`includeIf`), `gita clone ACCOUNT URL`, `pre-push` hook, Homebrew and `.deb`
+
+## License
+
+[MIT](LICENSE) © joaoGlima09
